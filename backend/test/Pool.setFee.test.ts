@@ -1,40 +1,40 @@
-// Suite fonctionnelle TypeScript pour Pool.setFee(), le seul levier du
-// gestionnaire du mandat courant.
+// Functional TypeScript suite for Pool.setFee(), the sole lever of the
+// current mandate's manager.
 //
-// Pourquoi un fichier a part : setFee n'appartient a aucune des suites
-// existantes. Ce n'est pas une fonction de l'AMM — elle ne deplace aucun
-// token, n'emet ni Swapped ni AddedLiquidity, et n'a rien a faire dans
-// Pool.swap.test.ts. Ce n'est pas non plus une fonction de nomination : la
-// suite manager couvre QUI devient gestionnaire, celle-ci couvre CE QU'IL
-// PEUT FAIRE une fois qu'il l'est. Et ce n'est pas la lecture du frais, qui
-// vit dans Pool.feeInForce.{test.ts,t.sol}. Ce qui se dit ici, et nulle part
-// ailleurs, tient en une phrase : "le gestionnaire du mandat courant fixe le
-// tarif de son epoch, une fois, au debut de son mandat, dans une bande deux
-// fois plus etroite que le plafond du protocole".
+// Why a separate file: setFee belongs to none of the existing suites.
+// It is not an AMM function: it moves no
+// token, emits neither Swapped nor AddedLiquidity, and has no business in
+// Pool.swap.test.ts. Nor is it a nomination function: the
+// manager suite covers WHO becomes manager, this one covers WHAT HE
+// CAN DO once he is. And it is not the reading of the fee, which
+// lives in Pool.feeInForce.{test.ts,t.sol}. What is said here, and nowhere
+// else, fits in one sentence: "the current mandate's manager sets the
+// rate of his epoch, once, at the start of his mandate, within a band twice
+// as narrow as the protocol ceiling".
 //
-// Pourquoi TypeScript/viem plutot que Solidity ici : les quatre gardes de
-// setFee (Pool.sol:153-170) portent sur QUI appelle, QUAND il appelle et AVEC
-// QUOI, et les trois se lisent depuis l'exterieur. Le bot d'enchere enverra
-// cette transaction depuis un compte reel, quelques secondes apres le
-// basculement d'epoch, et le front relira feeInForce() par eth_call juste
-// apres. C'est ce parcours-la, avec ses comptes distincts (l'owner du
-// deploiement, le gestionnaire du mandat, le gestionnaire d'un AUTRE mandat,
-// un tiers quelconque) et son horloge posee a la seconde, que cette suite
-// interroge. La question "pour n'importe quelle entree" appartient au fuzz de
+// Why TypeScript/viem rather than Solidity here: the four guards of
+// setFee (Pool.sol:153-170) concern WHO calls, WHEN he calls and WITH
+// WHAT, and all three can be read from the outside. The auction bot will send
+// this transaction from a real account, a few seconds after the
+// epoch rollover, and the front end will re-read feeInForce() by eth_call right
+// after. It is that path, with its distinct accounts (the deployment
+// owner, the mandate's manager, the manager of ANOTHER mandate,
+// an arbitrary third party) and its clock set to the second, that this suite
+// exercises. The question "for any input" belongs to the fuzz of
 // test/Pool.setFee.t.sol.
 //
-// Perimetre. La suite se sert de feeInForce() comme OBSERVABLE — c'est la
-// seule lecture qui dise ce que le protocole facture — mais ne la re-teste
-// pas : elle a son propre fichier. Elle ne teste pas non plus setManager,
-// setAuction ni manager() pour eux-memes (Pool.manager.test.ts), ni le
-// constructeur, ni la pause, ni l'AMM. Elle ne dit rien du chemin de frais de
-// swap : swap lit aujourd'hui le feeNum BRUT et non feeInForce()
-// (Pool.sol:249), divergence connue dont la resolution appartient a une etape
-// ulterieure du build, et qu'aucun test de ce fichier n'epingle dans un sens
-// ou dans l'autre.
+// Scope. The suite uses feeInForce() as an OBSERVABLE: it is the
+// only read that says what the protocol charges. It does not re-test it
+// though: it has its own file. Nor does it test setManager,
+// setAuction or manager() for themselves (Pool.manager.test.ts), nor the
+// constructor, nor the pause, nor the AMM. It says nothing of the swap fee path:
+// swap currently reads the RAW feeNum and not feeInForce()
+// (Pool.sol:249), a known divergence whose resolution belongs to a later
+// build step, and which no test in this file pins down one way
+// or the other.
 //
-// Voir test/README.md pour la demarche complete et la liste des cas limites
-// groupee par fonction.
+// See test/README.md for the full approach and the list of edge cases
+// grouped by function.
 
 import { getAddress, zeroAddress } from "viem";
 import { network } from "hardhat";
@@ -44,54 +44,54 @@ import assert from "node:assert/strict";
 const { viem, networkHelpers } = await network.create();
 
 // ---------------------------------------------------------------------------
-// Constantes du contrat (dupliquees ici en dur : Pool.sol est fige pour cette
-// tache, on ne lit pas ces valeurs depuis le contrat).
+// Contract constants (duplicated here as literals: Pool.sol is frozen for this
+// task, so these values are not read from the contract).
 // ---------------------------------------------------------------------------
 
-const NOMINAL_FEE_NUM = 5n; // _nominalFeeNum, cf. PoolTestBase.sol
-const MIN_FEE_NUM = 1n; // _minFeeNum, cf. PoolTestBase.sol
-const EPOCH_DURATION = 14400n; // 4h, cf. build-auction.md 5.0 bis
-const PRIORITY_WINDOW = 12n; // cf. build-auction.md 5.0 bis
-const MAX_FEE_NUM = 50n; // constante du contrat, Pool.sol:35
-const UNBALANCE_FACTOR = 2n; // constante du contrat, Pool.sol:38
+const NOMINAL_FEE_NUM = 5n; // _nominalFeeNum, see PoolTestBase.sol
+const MIN_FEE_NUM = 1n; // _minFeeNum, see PoolTestBase.sol
+const EPOCH_DURATION = 14400n; // 4h, see build-auction.md 5.0 bis
+const PRIORITY_WINDOW = 12n; // see build-auction.md 5.0 bis
+const MAX_FEE_NUM = 50n; // contract constant, Pool.sol:35
+const UNBALANCE_FACTOR = 2n; // contract constant, Pool.sol:38
 
-// Le plafond du GESTIONNAIRE, derive comme setFee le derive (Pool.sol:166).
-// Il vaut 25, la moitie de MAX_FEE_NUM : personne ne paie jamais plus de
-// 0,50 %, et le gestionnaire ecrit une base entre 0,01 % et 0,25 %. La bande
-// du gestionnaire est donc [1, 25], et MAX_FEE_NUM lui-meme en est EXCLU.
+// The MANAGER's ceiling, derived the way setFee derives it (Pool.sol:166).
+// It is 25, half of MAX_FEE_NUM: nobody ever pays more than
+// 0.50%, and the manager writes a base between 0.01% and 0.25%. The manager's
+// band is therefore [1, 25], and MAX_FEE_NUM itself is EXCLUDED from it.
 const MAX_MANAGER_FEE_NUM = MAX_FEE_NUM / UNBALANCE_FACTOR;
 
-// Le tarif pose par les tests nominaux. Choisi dans la bande, different de
-// NOMINAL_FEE_NUM et different des deux bornes : sans cet ecart au nominal,
-// feeInForce() rendrait la meme valeur par les deux branches de son ternaire
-// et n'etablirait rien.
+// The fee set by the nominal tests. Chosen inside the band, different from
+// NOMINAL_FEE_NUM and different from both bounds: without this gap from the nominal,
+// feeInForce() would return the same value through both branches of its ternary
+// and would establish nothing.
 const MANDATE_FEE_NUM = 20n;
 
-// Le second tarif, pour les scenarios a deux mandats successifs. Lui aussi
-// dans la bande, et distinct du precedent comme du nominal.
+// The second fee, for scenarios with two successive mandates. Also
+// inside the band, and distinct from the previous one as from the nominal.
 const SECOND_MANDATE_FEE_NUM = 7n;
 
-// L'adresse nulle, valeur rendue par manager() quand aucun gestionnaire n'est
-// nomme pour l'epoch courante.
+// The zero address, the value returned by manager() when no manager is
+// named for the current epoch.
 const ZERO_ADDRESS = zeroAddress;
 
 // ---------------------------------------------------------------------------
-// Fixtures et helpers
+// Fixtures and helpers
 //
-// Dupliques depuis Pool.manager.test.ts et Pool.pause.test.ts, deliberement.
-// Ce fichier ouvre sa propre connexion reseau via network.create() : la
-// partager reviendrait a partager l'etat blockchain et le cache de
-// loadFixture entre des suites qui doivent pouvoir tourner, echouer et
-// evoluer separement (voir test/README.md).
+// Duplicated from Pool.manager.test.ts and Pool.pause.test.ts, deliberately.
+// This file opens its own network connection via network.create(): sharing
+// it would mean sharing the blockchain state and the loadFixture cache
+// between suites that must be able to run, fail and
+// evolve separately (see test/README.md).
 // ---------------------------------------------------------------------------
 
-// Quatre roles, et ils comptent tous les quatre :
-//   deployer     — owner du pool, celui qui nomme tant que `auction` est nulle,
-//                  et qui n'a AUCUN pouvoir sur le tarif ;
-//   manager      — le gestionnaire de l'epoch 1 dans la plupart des scenarios ;
-//   otherManager — le gestionnaire d'un AUTRE mandat, pour montrer que la
-//                  garde lit managerOf[currentEpoch()] et pas le mapping ;
-//   thirdParty   — un tiers quelconque, jamais nomme nulle part.
+// Four roles, and all four matter:
+//   deployer     : owner of the pool, the one who nominates as long as `auction` is null,
+//                  and who has NO power over the fee;
+//   manager      : the epoch 1 manager in most scenarios;
+//   otherManager : the manager of ANOTHER mandate, to show that the
+//                  guard reads managerOf[currentEpoch()] and not the mapping;
+//   thirdParty   : an arbitrary third party, never named anywhere.
 async function deployTokensAndPoolFixture() {
   const [deployer, manager, otherManager, thirdParty, treasury] = await viem.getWalletClients();
 
@@ -100,10 +100,10 @@ async function deployTokensAndPoolFixture() {
   const lbtc = await viem.deployContract("MockWrappedBTC", ["Lombard BTC", "lBTC"]);
   const mrn = await viem.deployContract("MRN", []);
 
-  // Le dernier argument du constructeur est le _owner (Ownable(_owner)) :
-  // `deployer` est donc l'owner dans toute cette suite. Le 7e argument, juste
-  // avant _owner, est l'adresse MRN que le Pool utilise pour verser le loyer
-  // LP (I.4).
+  // The last constructor argument is _owner (Ownable(_owner)):
+  // `deployer` is therefore the owner throughout this suite. The 7th argument, just
+  // before _owner, is the MRN address the Pool uses to pay out the LP
+  // rent (I.4).
   const pool = await viem.deployContract("Pool", [
     [wbtc.address, cbbtc.address, lbtc.address],
     EPOCH_DURATION,
@@ -122,28 +122,28 @@ async function deployTokensAndPoolFixture() {
   return { deployer, manager, otherManager, thirdParty, wbtc, cbbtc, lbtc, mrn, pool, genesis };
 }
 
-// Le premier instant de l'epoch `epoch`, en secondes absolues. GENESIS est le
-// timestamp du bloc de deploiement, et currentEpoch() vaut
+// The first instant of epoch `epoch`, in absolute seconds. GENESIS is the
+// timestamp of the deployment block, and currentEpoch() equals
 // (block.timestamp - GENESIS) / EPOCH_DURATION.
 function epochStart(genesis: bigint, epoch: bigint) {
   return genesis + epoch * EPOCH_DURATION;
 }
 
-// Place la PROCHAINE transaction a l'instant `timestamp`, sans miner de bloc.
+// Places the NEXT transaction at instant `timestamp`, without mining a block.
 //
-// setNextBlockTimestamp et non time.increase : la fenetre de priorite vaut
-// DOUZE secondes, et un delta relatif deriverait de la seconde consommee par
-// chaque transaction precedente du test (le setManager, notamment). C'est le
-// piege numero un de cette suite : un `increase(EPOCH_DURATION)` place la
-// transaction a l'offset 1 ou 2 de l'epoch suivante, ce qui passe encore
-// aujourd'hui, et cesserait de passer au moindre appel supplementaire en
-// amont.
+// setNextBlockTimestamp and not time.increase: the priority window is
+// TWELVE seconds, and a relative delta would drift by the second consumed by
+// each previous transaction of the test (the setManager, notably). This is the
+// number one trap of this suite: an `increase(EPOCH_DURATION)` places the
+// transaction at offset 1 or 2 of the next epoch, which still passes
+// today, and would stop passing at the slightest additional call
+// upstream.
 async function callAt(timestamp: bigint) {
   await networkHelpers.time.setNextBlockTimestamp(timestamp);
 }
 
-// Avance l'horloge jusqu'a `timestamp` en minant un bloc VIDE. Sert aux
-// lectures pures : personne n'a paye de transaction pour changer d'epoch.
+// Advances the clock to `timestamp` by mining an EMPTY block. Used for
+// pure reads: nobody paid a transaction to change epoch.
 async function warpTo(timestamp: bigint) {
   await networkHelpers.time.setNextBlockTimestamp(timestamp);
   await networkHelpers.mine();
@@ -151,10 +151,10 @@ async function warpTo(timestamp: bigint) {
 
 type PoolFixture = Awaited<ReturnType<typeof deployTokensAndPoolFixture>>;
 
-// Le scenario nominal, monte une fois et reutilise par toute la section I :
-// l'owner nomme `manager` pour l'epoch 1, puis l'horloge est posee sur la
-// premiere seconde de ce mandat (offset 0, strictement sous PRIORITY_WINDOW)
-// et le gestionnaire ecrit son tarif.
+// The nominal scenario, built once and reused by the whole section I:
+// the owner nominates `manager` for epoch 1, then the clock is set to the
+// first second of that mandate (offset 0, strictly under PRIORITY_WINDOW)
+// and the manager writes his fee.
 async function runNominalMandate(fixture: PoolFixture, feeNum: bigint = MANDATE_FEE_NUM) {
   const { pool, manager, genesis } = fixture;
 
@@ -166,21 +166,21 @@ async function runNominalMandate(fixture: PoolFixture, feeNum: bigint = MANDATE_
 describe("Pool.setFee", async function () {
 
   // ---------------------------------------------------------------------------
-  // I] Le chemin nominal
+  // I] The nominal path
   //
-  // Un seul parcours, decoupe en quatre observables independants : le champ
-  // brut, l'estampille d'epoch, la vue que le front lira, et l'evenement que
-  // l'indexeur lira. Les trois premiers sont trois lectures distinctes du meme
-  // effet, et aucun ne remplace les deux autres — un setFee qui ecrirait
-  // feeNum sans estampiller lastSetFeeEpoch passerait le premier et echouerait
-  // le deuxieme, et le tarif pose serait invisible pour feeInForce().
+  // A single path, split into four independent observables: the raw
+  // field, the epoch stamp, the view the front end will read, and the event
+  // the indexer will read. The first three are three distinct reads of the same
+  // effect, and none replaces the other two: a setFee that wrote
+  // feeNum without stamping lastSetFeeEpoch would pass the first and fail
+  // the second, and the fee set would be invisible to feeInForce().
   // ---------------------------------------------------------------------------
 
-  describe("I] Le chemin nominal", function () {
+  describe("I] The nominal path", function () {
 
-    describe("A) Le tarif pose par le gestionnaire du mandat courant", function () {
+    describe("A) The fee set by the current mandate's manager", function () {
 
-      it("feeNum prend la valeur ecrite par le gestionnaire", async function () {
+      it("feeNum takes the value written by the manager", async function () {
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         await runNominalMandate(fixture);
 
@@ -188,14 +188,14 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeNum,
           MANDATE_FEE_NUM,
-          `feeNum vaut ${feeNum} apres setFee(${MANDATE_FEE_NUM}) a l'epoch 1, attendu ${MANDATE_FEE_NUM}`,
+          `feeNum is ${feeNum} after setFee(${MANDATE_FEE_NUM}) at epoch 1, expected ${MANDATE_FEE_NUM}`,
         );
       });
 
-      it("lastSetFeeEpoch prend l'epoch du mandat", async function () {
-        // L'estampille est ce qui rend le tarif VISIBLE : feeInForce()
-        // (Pool.sol:137) ne rend feeNum que si lastSetFeeEpoch vaut l'epoch
-        // courante. Sans elle, l'ecriture du champ brut ne servirait a rien.
+      it("lastSetFeeEpoch takes the mandate's epoch", async function () {
+        // The stamp is what makes the fee VISIBLE: feeInForce()
+        // (Pool.sol:137) returns feeNum only if lastSetFeeEpoch equals the current
+        // epoch. Without it, writing the raw field would serve no purpose.
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         await runNominalMandate(fixture);
 
@@ -203,14 +203,14 @@ describe("Pool.setFee", async function () {
         assert.equal(
           lastSetFeeEpoch,
           1n,
-          `lastSetFeeEpoch vaut ${lastSetFeeEpoch} apres un setFee a l'epoch 1, attendu 1`,
+          `lastSetFeeEpoch is ${lastSetFeeEpoch} after a setFee at epoch 1, expected 1`,
         );
       });
 
-      it("feeInForce() rend la nouvelle base pendant le mandat", async function () {
-        // La lecture que le front et le bot feront. MANDATE_FEE_NUM est
-        // different de NOMINAL_FEE_NUM, donc cette assertion distingue
-        // reellement les deux branches du ternaire de feeInForce().
+      it("feeInForce() returns the new base during the mandate", async function () {
+        // The read the front end and the bot will make. MANDATE_FEE_NUM is
+        // different from NOMINAL_FEE_NUM, so this assertion really distinguishes
+        // the two branches of the feeInForce() ternary.
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         await runNominalMandate(fixture);
 
@@ -218,25 +218,25 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeInForce,
           MANDATE_FEE_NUM,
-          `feeInForce() vaut ${feeInForce} pendant le mandat de l'epoch 1, attendu ${MANDATE_FEE_NUM} (et non le nominal ${NOMINAL_FEE_NUM})`,
+          `feeInForce() is ${feeInForce} during the epoch 1 mandate, expected ${MANDATE_FEE_NUM} (and not the nominal ${NOMINAL_FEE_NUM})`,
         );
       });
     });
 
-    describe("B) L'evenement FeeSet", function () {
+    describe("B) The FeeSet event", function () {
 
-      it("FeeSet porte (epoch, gestionnaire, ancien feeNum, nouveau feeNum)", async function () {
-        // Les deux premiers arguments sont INDEXES (Pool.sol:76), donc
-        // presents dans les topics du receipt ; les deux montants sont dans la
-        // data. emitWithArgs decode les uns et les autres depuis l'ABI et
-        // verifie qu'exactement un FeeSet est emis, dans l'ordre de la
+      it("FeeSet carries (epoch, manager, old feeNum, new feeNum)", async function () {
+        // The first two arguments are INDEXED (Pool.sol:76), hence
+        // present in the receipt topics; the two amounts are in the
+        // data. emitWithArgs decodes both from the ABI and
+        // checks that exactly one FeeSet is emitted, in the order of the
         // signature.
         //
-        // Le troisieme argument est l'ANCIEN feeNum, lu juste avant
-        // l'ecriture. Sur ce premier mandat il vaut NOMINAL_FEE_NUM, pose par
-        // le constructeur (Pool.sol:103) : c'est bien la valeur observee, pas
-        // une supposition — le test suivant montre qu'elle n'est pas toujours
-        // le nominal.
+        // The third argument is the OLD feeNum, read just before
+        // the write. On this first mandate it is NOMINAL_FEE_NUM, set by
+        // the constructor (Pool.sol:103): it is indeed the observed value, not
+        // an assumption: the next test shows it is not always
+        // the nominal.
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         const { pool, manager, genesis } = fixture;
 
@@ -251,19 +251,19 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("l'ancien feeNum de FeeSet est le champ BRUT, perime, pas le frais en vigueur", async function () {
-        // A CONNAITRE, et c'est pour ca que ce test existe. Au second mandat,
-        // le pool facture NOMINAL_FEE_NUM (5) : le tarif de l'epoch 1 est
-        // perime, feeInForce() l'a deja abandonne. Mais le champ BRUT feeNum
-        // porte toujours 20, aucune ecriture ne l'ayant remis a zero au
-        // passage d'epoch — c'est le reset paresseux.
+      it("the old feeNum of FeeSet is the RAW, stale field, not the fee in force", async function () {
+        // TO KNOW, and that is why this test exists. At the second mandate,
+        // the pool charges NOMINAL_FEE_NUM (5): the epoch 1 fee is
+        // stale, feeInForce() has already dropped it. But the RAW field feeNum
+        // still holds 20, no write having reset it to zero at the
+        // epoch change: this is the lazy reset.
         //
-        // FeeSet emet ce champ brut (Pool.sol:172). Son troisieme argument
-        // vaut donc 20, et NON 5 : l'evenement annonce "l'ancien tarif etait
-        // 20" alors que le protocole facturait 5 a la seconde precedente. Un
-        // indexeur qui reconstruirait l'historique des frais a partir de cet
-        // argument se tromperait. Le test fige le comportement reel plutot que
-        // le comportement souhaitable ; l'ecart est remonte, pas corrige.
+        // FeeSet emits this raw field (Pool.sol:172). Its third argument
+        // is therefore 20, and NOT 5: the event announces "the old fee was
+        // 20" while the protocol was charging 5 a second earlier. An
+        // indexer rebuilding the fee history from this
+        // argument would be wrong. The test pins the real behaviour rather than
+        // the desirable behaviour; the gap is reported, not fixed.
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         const { pool, manager, genesis } = fixture;
 
@@ -271,9 +271,9 @@ describe("Pool.setFee", async function () {
 
         await callAt(epochStart(genesis, 1n));
         await pool.write.setFee([MANDATE_FEE_NUM], { account: manager.account });
-        // AUDIT F6 : la voie d'amorcage de l'owner est bornee a
-        // `currentEpoch() + 1`. La nomination du mandat 2 se fait donc
-        // depuis l'epoch 1, et non plus d'avance depuis l'epoch 0.
+        // AUDIT F6: the owner's seeding path is bounded to
+        // `currentEpoch() + 1`. The nomination of mandate 2 is therefore made
+        // from epoch 1, and no longer in advance from epoch 0.
         await pool.write.setManager([2n, manager.account.address]);
 
         await callAt(epochStart(genesis, 2n));
@@ -289,25 +289,25 @@ describe("Pool.setFee", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // II] Les quatre gardes, une par une
+  // II] The four guards, one by one
   //
-  // Les quatre gardes de Pool.sol:153-170, dans l'ordre ou elles sont ecrites.
-  // Chaque sous-section eprouve UNE garde en laissant les trois autres
-  // satisfaites : c'est ce qui rend chaque test capable d'echouer pour la
-  // bonne raison si la garde visee disparaissait. L'ordre RELATIF des gardes,
-  // lui, est le sujet de la section III.
+  // The four guards of Pool.sol:153-170, in the order they are written.
+  // Each subsection exercises ONE guard while leaving the other three
+  // satisfied: this is what makes each test able to fail for the
+  // right reason if the targeted guard disappeared. The RELATIVE order of the guards,
+  // for its part, is the subject of section III.
   // ---------------------------------------------------------------------------
 
-  describe("II] Les quatre gardes", function () {
+  describe("II] The four guards", function () {
 
-    describe("A) NotManager — l'appelant n'est pas le gestionnaire du mandat courant", function () {
+    describe("A) NotManager: the caller is not the current mandate's manager", function () {
 
-      it("l'owner du pool est refuse", async function () {
-        // Le fait le plus contre-intuitif de la fonction, et celui qui a
-        // change avec ce commit : setFee n'est PLUS un pouvoir de l'owner.
-        // Celui qui deploie, qui met en pause et qui nomme les gestionnaires
-        // n'a aucun droit sur le tarif, sauf a etre lui-meme le gestionnaire
-        // du mandat courant.
+      it("the pool owner is rejected", async function () {
+        // The most counter-intuitive fact of the function, and the one that
+        // changed with this commit: setFee is NO LONGER an owner power.
+        // The one who deploys, who pauses and who nominates the managers
+        // has no right over the fee, unless he is himself the manager
+        // of the current mandate.
         const { pool, deployer, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -320,7 +320,7 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("un tiers quelconque est refuse", async function () {
+      it("an arbitrary third party is rejected", async function () {
         const { pool, manager, thirdParty, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -333,21 +333,21 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("le gestionnaire d'un AUTRE mandat est refuse pendant celui-ci", async function () {
-        // Le cas qui distingue "gestionnaire" de "gestionnaire DU MANDAT
-        // COURANT". otherManager est reellement inscrit dans managerOf, pour
-        // l'epoch 2 ; il appelle pendant l'epoch 1. La garde compare a
-        // manager(), c'est-a-dire managerOf[currentEpoch()] (Pool.sol:119),
-        // pas a "figure quelque part dans le mapping". Une garde ecrite de
-        // travers passerait les deux tests precedents et echouerait ici.
+      it("the manager of ANOTHER mandate is rejected during this one", async function () {
+        // The case that distinguishes "manager" from "manager OF THE CURRENT
+        // MANDATE". otherManager is really registered in managerOf, for
+        // epoch 2; he calls during epoch 1. The guard compares to
+        // manager(), that is managerOf[currentEpoch()] (Pool.sol:119),
+        // not to "appears somewhere in the mapping". A wrongly written guard
+        // would pass the two previous tests and fail here.
         const { pool, manager, otherManager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
-        // AUDIT F6 : la voie d'amorcage de l'owner est bornee a
-        // `currentEpoch() + 1`. Le mandat 2 est donc nomme UNE FOIS
-        // l'epoch 1 commencee. Le sujet du test est inchange :
-        // otherManager figure bien dans managerOf, mais pas a l'indice
-        // que manager() lit.
+        // AUDIT F6: the owner's seeding path is bounded to
+        // `currentEpoch() + 1`. Mandate 2 is therefore nominated ONCE
+        // epoch 1 has begun. The subject of the test is unchanged:
+        // otherManager does appear in managerOf, but not at the index
+        // that manager() reads.
         await callAt(epochStart(genesis, 1n));
         await pool.write.setManager([2n, otherManager.account.address]);
 
@@ -359,15 +359,15 @@ describe("Pool.setFee", async function () {
       });
     });
 
-    describe("B) OutsidePriorityWindow — la fenetre est fermee", function () {
+    describe("B) OutsidePriorityWindow: the window is closed", function () {
 
-      it("a l'offset PRIORITY_WINDOW - 1 l'appel passe", async function () {
-        // La DERNIERE seconde ouverte. Avec l'offset PRIORITY_WINDOW du test
-        // suivant, c'est la paire qui epingle la frontiere : un `<=` a la
-        // place du `<` de Pool.sol:154 passerait celui-ci et echouerait
-        // l'autre, et une fenetre d'une seconde de moins ferait l'inverse.
+      it("at offset PRIORITY_WINDOW - 1 the call succeeds", async function () {
+        // The LAST open second. With the PRIORITY_WINDOW offset of the next
+        // test, this is the pair that pins the boundary: a `<=` in place
+        // of the `<` of Pool.sol:154 would pass this one and fail the
+        // other, and a window one second shorter would do the opposite.
         //
-        // L'assertion porte sur feeNum relu, pas sur la seule absence de
+        // The assertion is on the re-read feeNum, not on the mere absence of a
         // revert.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
@@ -379,13 +379,13 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeNum,
           MANDATE_FEE_NUM,
-          `feeNum vaut ${feeNum} apres un setFee a l'offset ${PRIORITY_WINDOW - 1n} de l'epoch 1, attendu ${MANDATE_FEE_NUM} (derniere seconde ouverte)`,
+          `feeNum is ${feeNum} after a setFee at offset ${PRIORITY_WINDOW - 1n} of epoch 1, expected ${MANDATE_FEE_NUM} (last open second)`,
         );
       });
 
-      it("a l'offset PRIORITY_WINDOW l'appel reverte", async function () {
-        // Une seconde plus tard, et rien d'autre n'a change. La borne est
-        // exclusive : douze secondes ouvertes, de l'offset 0 a l'offset 11.
+      it("at offset PRIORITY_WINDOW the call reverts", async function () {
+        // One second later, and nothing else has changed. The bound is
+        // exclusive: twelve open seconds, from offset 0 to offset 11.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -398,9 +398,9 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("au milieu de l'epoch l'appel reverte", async function () {
-        // Le cas grossier, tres loin de la frontiere : passe ce creneau, le
-        // tarif de l'epoch est fige pour tout le monde, gestionnaire compris.
+      it("in the middle of the epoch the call reverts", async function () {
+        // The coarse case, far from the boundary: past this slot, the
+        // epoch's fee is frozen for everyone, manager included.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -414,15 +414,15 @@ describe("Pool.setFee", async function () {
       });
     });
 
-    describe("C) FeeAlreadySetThisEpoch — une seule ecriture par mandat", function () {
+    describe("C) FeeAlreadySetThisEpoch: a single write per mandate", function () {
 
-      it("un second setFee dans la meme fenetre reverte", async function () {
-        // Le droit est CONSOMMABLE : une fois pose, le tarif de l'epoch ne se
-        // corrige plus, meme s'il reste des secondes de fenetre. Les deux
-        // appels sont places explicitement, offsets 0 et 1, tous deux
-        // strictement sous PRIORITY_WINDOW — sans quoi le second reverterait
-        // sur OutsidePriorityWindow et le test passerait pour la mauvaise
-        // raison.
+      it("a second setFee in the same window reverts", async function () {
+        // The right is CONSUMABLE: once set, the epoch's fee can no longer
+        // be corrected, even if seconds of window remain. Both
+        // calls are placed explicitly, offsets 0 and 1, both
+        // strictly under PRIORITY_WINDOW: otherwise the second would revert
+        // on OutsidePriorityWindow and the test would pass for the wrong
+        // reason.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -438,10 +438,10 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("le premier tarif tient apres le revert du second", async function () {
-        // La contrepartie du precedent : la garde ne se contente pas de
-        // sortir, elle protege la valeur deja posee. Sans cette relecture, un
-        // setFee qui ecrirait AVANT de sortir passerait le test ci-dessus.
+      it("the first fee holds after the revert of the second", async function () {
+        // The counterpart of the previous one: the guard does not merely
+        // exit, it protects the value already set. Without this re-read, a
+        // setFee that wrote BEFORE exiting would pass the test above.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -459,25 +459,25 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeNum,
           MANDATE_FEE_NUM,
-          `feeNum vaut ${feeNum} apres le revert du second setFee, attendu ${MANDATE_FEE_NUM} (le premier tarif tient)`,
+          `feeNum is ${feeNum} after the revert of the second setFee, expected ${MANDATE_FEE_NUM} (the first fee holds)`,
         );
       });
 
-      it("le meme gestionnaire, reelu, peut rappeler setFee au mandat suivant", async function () {
-        // La garde borne le droit a UN MANDAT, pas a une adresse ni a la vie
-        // du contrat : lastSetFeeEpoch != currentEpoch() (Pool.sol:162)
-        // redevient vraie des que l'epoch tourne. Le meme compte, reelu pour
-        // l'epoch 2, ecrit un second tarif dans la fenetre de ce nouveau
-        // mandat.
+      it("the same manager, re-elected, can call setFee again at the next mandate", async function () {
+        // The guard bounds the right to ONE MANDATE, not to an address nor to the life
+        // of the contract: lastSetFeeEpoch != currentEpoch() (Pool.sol:162)
+        // becomes true again as soon as the epoch turns. The same account, re-elected
+        // for epoch 2, writes a second fee in the window of this new
+        // mandate.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
 
         await callAt(epochStart(genesis, 1n));
         await pool.write.setFee([MANDATE_FEE_NUM], { account: manager.account });
-        // AUDIT F6 : la voie d'amorcage de l'owner est bornee a
-        // `currentEpoch() + 1`. La nomination du mandat 2 se fait donc
-        // depuis l'epoch 1, et non plus d'avance depuis l'epoch 0.
+        // AUDIT F6: the owner's seeding path is bounded to
+        // `currentEpoch() + 1`. The nomination of mandate 2 is therefore made
+        // from epoch 1, and no longer in advance from epoch 0.
         await pool.write.setManager([2n, manager.account.address]);
 
         await callAt(epochStart(genesis, 2n));
@@ -487,19 +487,19 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeInForce,
           SECOND_MANDATE_FEE_NUM,
-          `feeInForce() vaut ${feeInForce} apres le second mandat, attendu ${SECOND_MANDATE_FEE_NUM} (le droit se rouvre a chaque epoch)`,
+          `feeInForce() is ${feeInForce} after the second mandate, expected ${SECOND_MANDATE_FEE_NUM} (the right reopens at each epoch)`,
         );
       });
     });
 
-    describe("D) FeeOutOfBand — la bande du gestionnaire est [MIN_FEE_NUM, MAX_FEE_NUM / UNBALANCE_FACTOR]", function () {
+    describe("D) FeeOutOfBand: the manager's band is [MIN_FEE_NUM, MAX_FEE_NUM / UNBALANCE_FACTOR]", function () {
 
-      it("MIN_FEE_NUM - 1, soit 0, reverte avec les deux bornes annoncees", async function () {
-        // La borne basse. Un pool a frais nuls est un choix du CONSTRUCTEUR
-        // (Pool.constructor.test.ts IV.A), jamais une decision de
-        // gestionnaire. Les DEUX arguments de l'erreur sont verifies : c'est
-        // la seule erreur de setFee a en porter, precisement parce que
-        // l'appelant ne peut pas deriver la bande sans lire deux constantes.
+      it("MIN_FEE_NUM - 1, that is 0, reverts with the two announced bounds", async function () {
+        // The lower bound. A zero-fee pool is a CONSTRUCTOR choice
+        // (Pool.constructor.test.ts IV.A), never a manager
+        // decision. BOTH arguments of the error are checked: it is
+        // the only setFee error to carry any, precisely because
+        // the caller cannot derive the band without reading two constants.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -513,7 +513,7 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("MAX_FEE_NUM / UNBALANCE_FACTOR + 1, soit 26, reverte avec les deux bornes annoncees", async function () {
+      it("MAX_FEE_NUM / UNBALANCE_FACTOR + 1, that is 26, reverts with the two announced bounds", async function () {
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -527,15 +527,15 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("MAX_FEE_NUM lui-meme, soit 50, reverte : le plafond du gestionnaire est le plafond DIVISE", async function () {
-        // LE test de cette sous-section, et le point de soutenance. Deux
-        // plafonds coexistent dans le contrat et ne disent pas la meme chose :
-        // MAX_FEE_NUM (50) borne ce qu'un PRENEUR peut payer, et le
-        // constructeur s'en sert pour valider _nominalFeeNum et _minFeeNum
-        // (Pool.sol:94-95) ; MAX_FEE_NUM / UNBALANCE_FACTOR (25) borne ce
-        // qu'un GESTIONNAIRE peut ecrire. Un setFee qui aurait borne sur le
-        // premier passerait tous les autres tests de ce fichier et laisserait
-        // le gestionnaire doubler le frais maximal du protocole.
+      it("MAX_FEE_NUM itself, that is 50, reverts: the manager's ceiling is the DIVIDED ceiling", async function () {
+        // THE test of this subsection, and the defence point. Two
+        // ceilings coexist in the contract and do not say the same thing:
+        // MAX_FEE_NUM (50) bounds what a TAKER can pay, and the
+        // constructor uses it to validate _nominalFeeNum and _minFeeNum
+        // (Pool.sol:94-95); MAX_FEE_NUM / UNBALANCE_FACTOR (25) bounds
+        // what a MANAGER can write. A setFee bounded on the
+        // first would pass all the other tests of this file and let
+        // the manager double the protocol's maximum fee.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -549,10 +549,10 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("la borne basse MIN_FEE_NUM passe", async function () {
-        // Bornes INCLUSIVES des deux cotes (Pool.sol:168, deux comparaisons
-        // larges). Avec le test de MIN_FEE_NUM - 1 ci-dessus, la paire fige la
-        // frontiere basse a l'unite pres.
+      it("the lower bound MIN_FEE_NUM passes", async function () {
+        // INCLUSIVE bounds on both sides (Pool.sol:168, two
+        // non-strict comparisons). With the MIN_FEE_NUM - 1 test above, the pair pins
+        // the lower boundary to the exact unit.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -563,11 +563,11 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeNum,
           MIN_FEE_NUM,
-          `feeNum vaut ${feeNum} apres setFee(${MIN_FEE_NUM}), attendu ${MIN_FEE_NUM} (borne basse incluse)`,
+          `feeNum is ${feeNum} after setFee(${MIN_FEE_NUM}), expected ${MIN_FEE_NUM} (lower bound included)`,
         );
       });
 
-      it("la borne haute MAX_FEE_NUM / UNBALANCE_FACTOR passe", async function () {
+      it("the upper bound MAX_FEE_NUM / UNBALANCE_FACTOR passes", async function () {
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -578,42 +578,42 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeNum,
           MAX_MANAGER_FEE_NUM,
-          `feeNum vaut ${feeNum} apres setFee(${MAX_MANAGER_FEE_NUM}), attendu ${MAX_MANAGER_FEE_NUM} (borne haute incluse)`,
+          `feeNum is ${feeNum} after setFee(${MAX_MANAGER_FEE_NUM}), expected ${MAX_MANAGER_FEE_NUM} (upper bound included)`,
         );
       });
     });
   });
 
   // ---------------------------------------------------------------------------
-  // III] L'ordre des gardes est celui qui est ecrit
+  // III] Guard order is the order written
   //
-  // Les quatre gardes s'evaluent en sequence, et l'ordre n'est pas une
-  // commodite de redaction : c'est LUI qui rend correcte la garde d'unicite au
-  // mandat 0 (voir la section IV et le commentaire de Pool.sol:155-161). Trois
-  // cas, chacun construit pour violer DEUX gardes a la fois, et chacun
-  // demandant quelle erreur parle. Le matcher nomme l'erreur attendue : un
-  // contrat qui inverserait deux gardes echouerait ici, et nulle part ailleurs
-  // dans le fichier.
+  // The four guards are evaluated in sequence, and the order is not a
+  // drafting convenience: it is what makes the uniqueness guard correct at
+  // mandate 0 (see section IV and the comment of Pool.sol:155-161). Three
+  // cases, each built to violate TWO guards at once, and each
+  // asking which error speaks. The matcher names the expected error: a
+  // contract that swapped two guards would fail here, and nowhere else
+  // in the file.
   // ---------------------------------------------------------------------------
 
-  describe("III] L'ordre des gardes", function () {
+  describe("III] Guard order", function () {
 
-    describe("A) L'acces passe avant la fenetre", function () {
+    describe("A) Access comes before the window", function () {
 
-      it("l'owner appelle hors fenetre : NotManager, et non OutsidePriorityWindow", async function () {
-        // Le cas de soutenance. Deux gardes sont violees : l'appelant n'est
-        // pas le gestionnaire, ET la fenetre est fermee. C'est la premiere qui
-        // parle.
+      it("the owner calls outside the window: NotManager, not OutsidePriorityWindow", async function () {
+        // The defence case. Two guards are violated: the caller is not
+        // the manager, AND the window is closed. The first one
+        // speaks.
         //
-        // Ce que ca etablit va plus loin que l'ordre : c'est la garde
-        // d'acces qui ferme l'amorcage, pas une coincidence de valeurs sur
-        // la garde d'unicite. AUDIT F7 : avant le correctif, au mandat 0,
-        // lastSetFeeEpoch valait 0 et currentEpoch() valait 0, si bien que
-        // la garde d'unicite se retournait contre le gestionnaire legitime
-        // de la premiere epoch. Le constructeur pose desormais la sentinelle
-        // type(uint32).max ; la garde d'unicite est donc VRAIE au mandat 0,
-        // et ce test continue de montrer que la garde d'acces parle avant
-        // elle, ce qui ne depend d'aucune des deux valeurs.
+        // What this establishes goes further than the order: it is the access
+        // guard that closes the seeding, not a coincidence of values on
+        // the uniqueness guard. AUDIT F7: before the fix, at mandate 0,
+        // lastSetFeeEpoch was 0 and currentEpoch() was 0, so that
+        // the uniqueness guard turned against the legitimate manager
+        // of the first epoch. The constructor now sets the sentinel
+        // type(uint32).max; the uniqueness guard is therefore TRUE at mandate 0,
+        // and this test still shows that the access guard speaks before
+        // it, which depends on neither of the two values.
         const { pool, deployer, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -627,13 +627,13 @@ describe("Pool.setFee", async function () {
       });
     });
 
-    describe("B) La fenetre passe avant l'unicite", function () {
+    describe("B) The window comes before uniqueness", function () {
 
-      it("le gestionnaire rappelle setFee hors fenetre : OutsidePriorityWindow, et non FeeAlreadySetThisEpoch", async function () {
-        // Le gestionnaire a deja pose son tarif a l'offset 0, donc la garde
-        // d'unicite est violee ; il rappelle au milieu de l'epoch, donc la
-        // fenetre l'est aussi. C'est la fenetre qui sort, parce qu'elle est
-        // evaluee avant (Pool.sol:154 puis 162).
+      it("the manager calls setFee again outside the window: OutsidePriorityWindow, not FeeAlreadySetThisEpoch", async function () {
+        // The manager already set his fee at offset 0, so the uniqueness
+        // guard is violated; he calls again in the middle of the epoch, so the
+        // window is too. The window speaks, because it is
+        // evaluated first (Pool.sol:154 then 162).
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -650,12 +650,12 @@ describe("Pool.setFee", async function () {
       });
     });
 
-    describe("C) L'unicite passe avant la bande", function () {
+    describe("C) Uniqueness comes before the band", function () {
 
-      it("le gestionnaire rappelle setFee dans la fenetre avec une valeur hors bande : FeeAlreadySetThisEpoch, et non FeeOutOfBand", async function () {
-        // Deux gardes violees, la troisieme et la quatrieme. Celle qui parle
-        // est la troisieme : le droit est deja consomme, et le contrat n'a
-        // meme pas a regarder l'argument.
+      it("the manager calls setFee again inside the window with an out-of-band value: FeeAlreadySetThisEpoch, not FeeOutOfBand", async function () {
+        // Two guards violated, the third and the fourth. The one that speaks
+        // is the third: the right is already consumed, and the contract does
+        // not even have to look at the argument.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
@@ -674,28 +674,28 @@ describe("Pool.setFee", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // IV] Le mandat 0 n'a pas de tarif, et ne peut pas en avoir
+  // IV] Mandate 0 has no fee, and cannot have one
   //
-  // Consequence STRUCTURELLE de setManager, pas d'une garde de setFee : la
-  // nomination exige `_epoch > currentEpoch()` (Pool.sol:129), un strict, et
-  // currentEpoch() vaut deja 0 au bloc de deploiement. Aucune transaction, a
-  // aucun instant, ne peut donc poser managerOf[0]. Le pool traverse sa
-  // premiere epoch au tarif nominal du constructeur, et c'est irrattrapable
-  // par conception.
+  // A STRUCTURAL consequence of setManager, not of a setFee guard: the
+  // nomination requires `_epoch > currentEpoch()` (Pool.sol:129), a strict one, and
+  // currentEpoch() is already 0 at the deployment block. No transaction, at
+  // no instant, can therefore set managerOf[0]. The pool goes through its
+  // first epoch at the constructor's nominal fee, and this cannot be made up
+  // by design.
   //
-  // Les trois tests ci-dessous etablissent la chaine par les faits, maillon
-  // par maillon, plutot que de la deduire du code : la nomination est refusee,
-  // donc manager() rend l'adresse nulle, donc setFee est ferme a tout le
-  // monde. Le troisieme maillon est teste depuis deux comptes, l'owner et un
-  // tiers, parce que "quel que soit l'appelant" n'a de valeur que si au moins
-  // le compte le plus privilegie du contrat est du lot.
+  // The three tests below establish the chain by facts, link
+  // by link, rather than deducing it from the code: the nomination is refused,
+  // so manager() returns the zero address, so setFee is closed to
+  // everyone. The third link is tested from two accounts, the owner and a
+  // third party, because "whoever the caller" is only worth something if at least
+  // the most privileged account of the contract is among them.
   // ---------------------------------------------------------------------------
 
-  describe("IV] Le mandat 0", function () {
+  describe("IV] Mandate 0", function () {
 
-    describe("A) La nomination y est impossible", function () {
+    describe("A) Nomination is impossible there", function () {
 
-      it("setManager(0, X) reverte : EpochAlreadyStarted", async function () {
+      it("setManager(0, X) reverts: EpochAlreadyStarted", async function () {
         const { pool, manager } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await viem.assertions.revertWithCustomError(
@@ -705,28 +705,28 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("manager() rend l'adresse nulle pendant l'epoch 0", async function () {
-        // Le maillon intermediaire. Le pool est laisse dans son etat de
-        // deploiement, ou currentEpoch() vaut 0, et managerOf[0] n'a jamais pu
-        // etre ecrit.
+      it("manager() returns the zero address during epoch 0", async function () {
+        // The intermediate link. The pool is left in its deployment
+        // state, where currentEpoch() is 0, and managerOf[0] could never
+        // have been written.
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const currentManager = await pool.read.manager();
         assert.equal(
           currentManager,
           ZERO_ADDRESS,
-          `manager() vaut ${currentManager} pendant l'epoch 0, attendu ${ZERO_ADDRESS} (managerOf[0] inatteignable)`,
+          `manager() is ${currentManager} during epoch 0, expected ${ZERO_ADDRESS} (managerOf[0] unreachable)`,
         );
       });
     });
 
-    describe("B) Le tarif y est donc ferme a tout le monde", function () {
+    describe("B) The fee is therefore closed to everyone there", function () {
 
-      it("l'owner appelle setFee pendant l'epoch 0 : NotManager", async function () {
-        // L'offset dans l'epoch vaut 1 ou 2 secondes seulement — la fenetre
-        // est donc GRANDE OUVERTE, et la garde d'unicite serait fausse (0 ==
-        // 0). Seule la garde d'acces ferme le passage, et c'est exactement ce
-        // que ce test montre.
+      it("the owner calls setFee during epoch 0: NotManager", async function () {
+        // The offset within the epoch is only 1 or 2 seconds: the window
+        // is therefore WIDE OPEN, and the uniqueness guard would be false (0 ==
+        // 0). Only the access guard closes the way, and that is exactly
+        // what this test shows.
         const { pool, deployer } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await viem.assertions.revertWithCustomError(
@@ -736,7 +736,7 @@ describe("Pool.setFee", async function () {
         );
       });
 
-      it("un tiers appelle setFee pendant l'epoch 0 : NotManager", async function () {
+      it("a third party calls setFee during epoch 0: NotManager", async function () {
         const { pool, thirdParty } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await viem.assertions.revertWithCustomError(
@@ -749,44 +749,44 @@ describe("Pool.setFee", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // V] Un tarif ne se reporte jamais au mandat suivant
+  // V] A fee never carries over to the next mandate
   //
-  // La regle E1 du design : chaque epoch repart du nominal, et le gestionnaire
-  // qui veut un autre tarif doit le redemander dans sa fenetre. La reelection
-  // n'y change rien — c'est le point qui surprend, et la section B le fige.
+  // Rule E1 of the design: each epoch restarts from the nominal, and the manager
+  // who wants another fee must ask for it again in his window. Re-election
+  // changes nothing to this: this is the point that surprises, and section B pins it.
   //
-  // Le retour au nominal ne coute AUCUNE transaction : le temps avance par un
-  // bloc vide, et c'est la comparaison de feeInForce() qui bascule, pas le
-  // stockage. Les deux faces sont testees separement, parce que c'est leur
-  // conjonction qui decrit le reset paresseux : la vue retombe, le champ brut
-  // reste.
+  // The return to the nominal costs NO transaction: time advances by an empty
+  // block, and it is the feeInForce() comparison that flips, not the
+  // storage. Both faces are tested separately, because it is their
+  // conjunction that describes the lazy reset: the view falls back, the raw field
+  // stays.
   // ---------------------------------------------------------------------------
 
-  describe("V] Le mandat suivant retombe au nominal", function () {
+  describe("V] The next mandate falls back to the nominal", function () {
 
-    describe("A) Sans reelection", function () {
+    describe("A) Without re-election", function () {
 
-      it("feeInForce() rend le nominal a l'epoch suivante, sans aucune transaction", async function () {
+      it("feeInForce() returns the nominal at the next epoch, with no transaction", async function () {
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         await runNominalMandate(fixture);
 
-        // Un bloc VIDE : personne n'envoie rien, personne ne paie la remise a
-        // zero.
+        // An EMPTY block: nobody sends anything, nobody pays for the reset
+        // to zero.
         await warpTo(epochStart(fixture.genesis, 2n));
 
         const feeInForce = await fixture.pool.read.feeInForce();
         assert.equal(
           feeInForce,
           NOMINAL_FEE_NUM,
-          `feeInForce() vaut ${feeInForce} a l'epoch 2 apres un mandat a ${MANDATE_FEE_NUM} sur l'epoch 1, attendu ${NOMINAL_FEE_NUM}`,
+          `feeInForce() is ${feeInForce} at epoch 2 after a mandate at ${MANDATE_FEE_NUM} on epoch 1, expected ${NOMINAL_FEE_NUM}`,
         );
       });
 
-      it("feeNum brut porte encore le tarif perime a l'epoch suivante", async function () {
-        // L'autre face du reset paresseux, et la raison pour laquelle le test
-        // precedent ne suffit pas : rien n'a ete efface. Un contrat qui
-        // remettrait vraiment feeNum au nominal passerait le premier test et
-        // echouerait celui-ci, et il ferait payer un SSTORE a quelqu'un.
+      it("raw feeNum still carries the stale fee at the next epoch", async function () {
+        // The other face of the lazy reset, and the reason why the previous
+        // test is not enough: nothing was erased. A contract that
+        // really reset feeNum to the nominal would pass the first test and
+        // fail this one, and it would make someone pay for an SSTORE.
         const fixture = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
         await runNominalMandate(fixture);
 
@@ -796,28 +796,28 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeNum,
           MANDATE_FEE_NUM,
-          `feeNum brut vaut ${feeNum} a l'epoch 2, attendu ${MANDATE_FEE_NUM} : aucune ecriture ne l'a remis au nominal`,
+          `raw feeNum is ${feeNum} at epoch 2, expected ${MANDATE_FEE_NUM}: no write reset it to the nominal`,
         );
       });
     });
 
-    describe("B) Avec reelection", function () {
+    describe("B) With re-election", function () {
 
-      it("le gestionnaire reelu trouve le pool au nominal tant qu'il n'a pas rappele setFee", async function () {
-        // La reelection ne reconduit PAS le tarif. Le meme compte est
-        // gestionnaire des epochs 1 et 2 ; il a pose 20 sur la premiere ; a la
-        // seconde, avant tout appel de sa part, le pool facture le nominal.
-        // C'est ce que le bot d'enchere doit savoir : gagner deux mandats
-        // d'affilee n'evite pas d'envoyer deux transactions.
+      it("the re-elected manager finds the pool at the nominal as long as he has not called setFee again", async function () {
+        // Re-election does NOT carry the fee over. The same account is
+        // manager of epochs 1 and 2; he set 20 on the first; on the
+        // second, before any call from him, the pool charges the nominal.
+        // This is what the auction bot must know: winning two consecutive
+        // mandates does not avoid sending two transactions.
         const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await pool.write.setManager([1n, manager.account.address]);
 
         await callAt(epochStart(genesis, 1n));
         await pool.write.setFee([MANDATE_FEE_NUM], { account: manager.account });
-        // AUDIT F6 : la voie d'amorcage de l'owner est bornee a
-        // `currentEpoch() + 1`. La nomination du mandat 2 se fait donc
-        // depuis l'epoch 1, et non plus d'avance depuis l'epoch 0.
+        // AUDIT F6: the owner's seeding path is bounded to
+        // `currentEpoch() + 1`. The nomination of mandate 2 is therefore made
+        // from epoch 1, and no longer in advance from epoch 0.
         await pool.write.setManager([2n, manager.account.address]);
 
         await warpTo(epochStart(genesis, 2n));
@@ -826,27 +826,27 @@ describe("Pool.setFee", async function () {
         assert.equal(
           feeInForce,
           NOMINAL_FEE_NUM,
-          `feeInForce() vaut ${feeInForce} au debut du second mandat du MEME gestionnaire, attendu ${NOMINAL_FEE_NUM} (un tarif ne se reconduit pas)`,
+          `feeInForce() is ${feeInForce} at the start of the SAME manager's second mandate, expected ${NOMINAL_FEE_NUM} (a fee does not carry over)`,
         );
       });
     });
   });
 
   // ---------------------------------------------------------------------------
-  // VI] La pause ne bloque pas setFee
+  // VI] The pause does not block setFee
   //
-  // setFee ne porte pas whenNotPaused, deliberement (Pool.sol:150-151) : la
-  // pause arrete ce qui deplace de la valeur entre les jambes du pool, et
-  // setFee n'en deplace pas. La promesse elle-meme, avec son argument complet,
-  // est portee par Pool.pause.test.ts II.D et n'est pas dupliquee ici. Le seul
-  // `it` de cette section verifie qu'une garde de pause n'a pas ete ajoutee a
-  // setFee depuis, ce qui est la seule chose que la suite de setFee ait a en
-  // dire.
+  // setFee does not carry whenNotPaused, deliberately (Pool.sol:150-151): the
+  // pause stops what moves value between the pool's legs, and
+  // setFee moves none. The promise itself, with its full argument,
+  // is carried by Pool.pause.test.ts II.D and is not duplicated here. The only
+  // `it` of this section checks that a pause guard has not since been added to
+  // setFee, which is the only thing the setFee suite has to say
+  // about it.
   // ---------------------------------------------------------------------------
 
-  describe("VI] La pause ne bloque pas setFee", function () {
+  describe("VI] The pause does not block setFee", function () {
 
-    it("le gestionnaire tarife un pool en pause", async function () {
+    it("the manager sets the fee of a paused pool", async function () {
       const { pool, manager, genesis } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
       await pool.write.setManager([1n, manager.account.address]);
@@ -858,7 +858,7 @@ describe("Pool.setFee", async function () {
       assert.equal(
         feeInForce,
         MANDATE_FEE_NUM,
-        `feeInForce() vaut ${feeInForce} apres un setFee sur pool en pause, attendu ${MANDATE_FEE_NUM} (aucun whenNotPaused sur setFee)`,
+        `feeInForce() is ${feeInForce} after a setFee on a paused pool, expected ${MANDATE_FEE_NUM} (no whenNotPaused on setFee)`,
       );
     });
   });

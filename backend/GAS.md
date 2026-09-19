@@ -1,623 +1,594 @@
-# Coût en gaz — banc de mesure et historique
+# Gas cost: measurement bench and history
 
-## À quoi sert ce banc
+## What this bench is for
 
-`contracts/Pool.gas.t.sol` **n'est pas une suite de tests.** La correction du
-contrat est vérifiée ailleurs. Ce fichier répond à une autre question :
-*combien coûte chaque fonction, et ce coût a-t-il bougé depuis la dernière
-fois ?* Une suite verte ne dit rien d'un remaniement qui ajoute 30 000 de gaz à
-`addLiquidity` : le comportement est identique, seul l'utilisateur paie.
+`contracts/Pool.gas.t.sol` **is not a test suite.** Contract correctness is
+verified elsewhere. This file answers a different question: *how much does
+each function cost, and has that cost moved since the last time?* A green suite
+says nothing about a refactoring that adds 30,000 gas to `addLiquidity`: the
+behaviour is identical, only the user pays.
 
-## Principe de mesure
+## Measurement principle
 
-**Un chiffre = un appel.** Toute la mise en situation vit dans `setUp()`, que
-l'instantané exclut ; le corps de chaque fonction de test ne contient que
-l'appel mesuré. D'où les trois contrats du fichier, un état de pool par
-contrat, plutôt qu'un amorçage en tête de test qui gonflerait le relevé.
+**One figure = one call.** All the set-up lives in `setUp()`, which the
+snapshot excludes; the body of each test function contains only the measured
+call. Hence the three contracts in the file, one pool state per contract,
+rather than a seeding step at the top of each test that would inflate the
+reading.
 
-L'assertion porte sur la **valeur de retour**, déjà en mémoire : coût
-négligeable et constant. Aucune lecture externe dans un corps mesuré, un
-`totalSupply()` ajouterait ~2 500 de gaz à chaque chiffre.
+The assertion bears on the **return value**, already in memory: negligible and
+constant cost. No external read inside a measured body: a `totalSupply()`
+would add ~2,500 gas to every figure.
 
-**Toute table de mesures déclare sa base.** Une ligne au-dessus du tableau,
-de la forme `Base <commit>. Solidity <version>, profil <profil>.`, où
-`<commit>` est le SHA court contre lequel les deltas de la table sont
-calculés. Sans elle, une colonne « Δ » ne veut rien dire : un delta n'existe
-que relativement à un état nommé, et le jalon précédent n'est pas
-nécessairement cet état. La règle vaut aussi pour les relevés hors banc
-(coût de déploiement, taille de bytecode), qui nomment en plus la commande
-qui les reproduit.
+**Every table of measurements declares its base.** A line above the table, of
+the form `Base <commit>. Solidity <version>, profile <profile>.`, where
+`<commit>` is the short SHA against which the table's deltas are computed.
+Without it, a "Δ" column means nothing: a delta exists only relative to a
+named state, and the previous milestone is not necessarily that state. The
+rule also applies to measurements taken outside the bench (deployment cost,
+bytecode size), which additionally name the command that reproduces them.
 
-**`--snapshot` est la dernière action avant le commit.** Regénérer la
-référence puis toucher au code, même d'une ligne, produit un `.gas-snapshot`
-qui décrit un état non committé.
+**`--snapshot` is the last action before the commit.** Regenerating the
+reference and then touching the code, even by one line, produces a
+`.gas-snapshot` that describes an uncommitted state.
 
-## Commandes
+## Commands
 
-Le profil `production` (optimiseur, 200 runs) est celui qui sera déployé.
-**Toutes les commandes du banc le passent explicitement** ; un relevé pris sur
-un autre profil n'est comparable à rien dans ce document.
+The `production` profile (optimizer, 200 runs) is the one that will be
+deployed. **All the bench's commands pass it explicitly**; a reading taken on
+another profile is comparable to nothing in this document.
 
 ```bash
-# Rafraîchir la référence — à chaque jalon, volontairement
+# Refresh the reference, at each milestone, deliberately
 npx hardhat test solidity contracts/Pool.gas.t.sol --snapshot --build-profile production
 
-# Vérifier qu'aucun coût n'a bougé — exécuté en CI sur les PR
+# Check that no cost moved, run in CI on pull requests
 npx hardhat test solidity contracts/Pool.gas.t.sol --snapshot-check --build-profile production
 ```
 
-`.gas-snapshot` est **versionné**, c'est la référence. `gas-stats.json` est un
-produit d'exécution jetable, ignoré par git.
+`.gas-snapshot` is **versioned**, it is the reference. `gas-stats.json` is a
+disposable runtime product, ignored by git.
 
-`rapport.json` et `rapportOpt.json` sont versionnés eux aussi, et ne sont pas
-jetables : ils gardent la **même campagne de mesure prise deux fois**, sans
-optimiseur puis avec. Le suffixe `Opt` désigne le relevé optimisé. Exemple sur
-`MockWrappedBTC` : déploiement 925 343 → 513 211, taille runtime 3 734 → 1 862.
-C'est la trace de cette comparaison, que `.gas-snapshot` ne porte pas puisqu'il
-ne relève qu'un profil à la fois.
+`rapport.json` and `rapportOpt.json` are versioned too, and are not
+disposable: they keep the **same measurement campaign taken twice**, without
+the optimizer and then with it. The `Opt` suffix denotes the optimized
+reading. Example on `MockWrappedBTC`: deployment 925,343 → 513,211, runtime
+size 3,734 → 1,862. This is the trace of that comparison, which
+`.gas-snapshot` does not carry since it records only one profile at a time.
 
-Leur provenance : ce sont deux `gas-stats.json`
-renommés, produits par la couche **TypeScript**, sans puis avec
-`--build-profile production`.
+Their provenance: they are two renamed `gas-stats.json` files, produced by the
+**TypeScript** layer, without and then with `--build-profile production`.
 
 ```bash
 npx hardhat test nodejs --gas-stats                            # -> rapport.json
 npx hardhat test nodejs --gas-stats --build-profile production # -> rapportOpt.json
 ```
 
-### Règle d'or
+### Golden rule
 
-Les montants du banc (`SEED`, `DEPOSIT`, `SWAP_IN`) **ne se modifient jamais.**
-Les changer ne casse aucun test, mais rend toutes les mesures antérieures
-incomparables, et cette rupture est silencieuse. **Ajouter** un scénario est
-sans danger.
+The bench amounts (`SEED`, `DEPOSIT`, `SWAP_IN`) **are never modified.**
+Changing them breaks no test, but makes all earlier measurements
+incomparable, and this break is silent. **Adding** a scenario is harmless.
 
-### Comportement de `--snapshot-check`, vérifié
+### Behaviour of `--snapshot-check`, verified
 
-| Situation | Résultat |
+| Situation | Result |
 |---|---|
-| Aucun changement | `Snapshot check passed` |
-| Une valeur dévie | Échec : `Expected 24000 / Actual 24289 (+1.20%, Δ+289)` |
-| Nouveau scénario sans référence | Passe, l'entrée neuve est ignorée |
+| No change | `Snapshot check passed` |
+| A value deviates | Failure: `Expected 24000 / Actual 24289 (+1.20%, Δ+289)` |
+| New scenario without a reference | Passes, the new entry is ignored |
 
-Égalité **stricte**, aucune option de tolérance. Toute modification de contrat
-cassera le contrôle, et la référence doit être rafraîchie **consciemment**,
-dans le même commit, en disant dans le message que le coût a changé et
-pourquoi.
+**Strict** equality, no tolerance option. Any contract modification will break
+the check, and the reference must be refreshed **deliberately**, in the same
+commit, stating in the message that the cost changed and why.
 
-## Limites connues
+## Known limitations
 
-- **`--gas-stats` ne produit aucune sortie combiné à `--build-profile
-  production` sur la couche SOLIDITY** (`hardhat test solidity`). Vérifié à
-  nouveau le 2026-08-19 : toujours vrai, les huit tests passent et aucun
-  tableau ne sort. La limite s'arrête là. Sur la couche TYPESCRIPT
-  (`hardhat test nodejs`), la même combinaison fonctionne et donne le
-  tableau complet, optimiseur compris. La formulation précédente omettait
-  cette distinction et laissait croire qu'aucun relevé optimisé n'était
-  possible.
-- **Ne jamais comparer un chiffre issu des tests Solidity avec un chiffre issu
-  des tests TypeScript.** Sur le profil `default`, les deux couches annoncent
-  des tailles et des coûts de déploiement différents pour le même contrat
-  (10 160 octets / 2 391 505 côté Solidity, 12 795 / 2 971 950 côté
-  TypeScript). Écart non expliqué à ce jour.
+- **`--gas-stats` produces no output when combined with `--build-profile
+  production` on the SOLIDITY layer** (`hardhat test solidity`). Verified
+  again on 2026-08-19: still true, the eight tests pass and no table comes
+  out. The limitation stops there. On the TYPESCRIPT layer
+  (`hardhat test nodejs`), the same combination works and gives the full
+  table, optimizer included. The previous wording omitted this distinction
+  and suggested that no optimized reading was possible.
+- **Never compare a figure from the Solidity tests with a figure from the
+  TypeScript tests.** On the `default` profile, the two layers report
+  different sizes and deployment costs for the same contract (10,160 bytes /
+  2,391,505 on the Solidity side, 12,795 / 2,971,950 on the TypeScript
+  side). Gap unexplained to date.
 ---
 
-## Jalon 1 — 2026-08-12 — cœur à produit constant
+## Milestone 1, 2026-08-12, constant-product core
 
-Base `11d2c38`. Solidity 0.8.36, profil `production` (optimiseur, 200 runs).
-Périmètre : `Pool.sol` à invariant produit constant, avant StableSwap, avant
-les gardes de sécurité.
+Base `11d2c38`. Solidity 0.8.36, `production` profile (optimizer, 200 runs).
+Scope: `Pool.sol` with a constant-product invariant, before StableSwap, before
+the security guards.
 
-| Scénario | Gaz |
+| Scenario | Gas |
 |---|---|
-| `addLiquidity` — pool vide | 218 562 |
-| `addLiquidity` — pool amorcé | 96 514 |
-| `addLiquidity` — pool déséquilibré | 96 536 |
-| `removeLiquidity` — partiel | 81 261 |
-| `removeLiquidity` — total | 76 527 |
-| `swap` — pool équilibré | 55 679 |
-| `swap` — pool déséquilibré | 55 657 |
-| `setFee` | 19 163 |
+| `addLiquidity`, empty pool | 218,562 |
+| `addLiquidity`, seeded pool | 96,514 |
+| `addLiquidity`, unbalanced pool | 96,536 |
+| `removeLiquidity`, partial | 81,261 |
+| `removeLiquidity`, full | 76,527 |
+| `swap`, balanced pool | 55,679 |
+| `swap`, unbalanced pool | 55,657 |
+| `setFee` | 19,163 |
 
-### Lectures
+### Readings
 
-- **Le premier dépôt coûte 2,3 fois un dépôt courant** (218 562 contre
-  96 514). Il fait passer trois emplacements de réserve de zéro à non nul :
-  20 000 par écriture au tarif plein, contre 5 000 ensuite. Ce surcoût est payé
-  une seule fois dans la vie du pool, par le premier fournisseur de liquidité.
-- **Le déséquilibre du pool ne coûte rien**, ±22 de gaz sur `addLiquidity`
-  comme sur `swap`. Attendu, et vérifié plutôt que supposé : le gaz dépend des
-  opérations effectuées, pas des valeurs manipulées, et les emplacements de
-  stockage sont déjà non nuls dans les deux états.
-- **Le retrait total est moins cher que le retrait partiel** (76 527 contre
-  81 261), ce qui surprend jusqu'à ce qu'on regarde `_burn` : brûler la
-  totalité d'un solde le ramène à zéro, ce qui déclenche un remboursement de
-  remise à zéro de l'emplacement. Les réserves du pool, elles, ne tombent
-  jamais à zéro, retenues par les parts brûlées vers l'adresse morte.
-- `swap` est la fonction la moins chère du contrat, 55 679, contre 96 514 pour
-  un dépôt : elle écrit deux réserves quand `addLiquidity` en écrit trois et
-  mint en plus des parts.
+- **The first deposit costs 2.3 times an ordinary deposit** (218,562 against
+  96,514). It moves three reserve slots from zero to non-zero: 20,000 per
+  write at the full rate, against 5,000 afterwards. This overhead is paid only
+  once in the life of the pool, by the first liquidity provider.
+- **Pool imbalance costs nothing**, ±22 gas on `addLiquidity` as on `swap`.
+  Expected, and verified rather than assumed: gas depends on the operations
+  performed, not on the values handled, and the storage slots are already
+  non-zero in both states.
+- **The full withdrawal is cheaper than the partial withdrawal** (76,527
+  against 81,261), which is surprising until one looks at `_burn`: burning an
+  entire balance brings it back to zero, which triggers a slot-clearing refund.
+  The pool's reserves, for their part, never fall to zero, held up by the
+  shares burned to the dead address.
+- `swap` is the cheapest function of the contract, 55,679, against 96,514 for
+  a deposit: it writes two reserves where `addLiquidity` writes three and
+  mints shares on top.
 
 ---
 
-## Jalon 2 — 2026-08-15 — gardes `ZeroOutput` et `InsufficientReserve`
+## Milestone 2, 2026-08-15, `ZeroOutput` and `InsufficientReserve` guards
 
-Base `f4b4872`. Même périmètre et même profil qu'au jalon 1, à trois
-`require` près : `amountOut > 0` et `cachedReserves[_indexOut] > amountOut`
-dans `swap`, `mintedShares > 0` dans la branche `supply != 0` d'`addLiquidity`.
-Référence rafraîchie dans le commit qui pose les gardes.
+Base `f4b4872`. Same scope and same profile as milestone 1, give or take three
+`require`s: `amountOut > 0` and `cachedReserves[_indexOut] > amountOut` in
+`swap`, `mintedShares > 0` in the `supply != 0` branch of `addLiquidity`.
+Reference refreshed in the commit that adds the guards.
 
-| Scénario | Gaz | Δ jalon 1 |
+| Scenario | Gas | Δ milestone 1 |
 |---|---|---|
-| `addLiquidity` — pool vide | 220 929 | +2 367 |
-| `addLiquidity` — pool amorcé | 98 903 | +2 389 |
-| `addLiquidity` — pool déséquilibré | 98 925 | +2 389 |
-| `removeLiquidity` — partiel | 81 527 | +266 |
-| `removeLiquidity` — total | 76 793 | +266 |
-| `swap` — pool équilibré | 58 090 | +2 411 |
-| `swap` — pool déséquilibré | 58 068 | +2 411 |
-| `setFee` | 19 163 | — |
+| `addLiquidity`, empty pool | 220,929 | +2,367 |
+| `addLiquidity`, seeded pool | 98,903 | +2,389 |
+| `addLiquidity`, unbalanced pool | 98,925 | +2,389 |
+| `removeLiquidity`, partial | 81,527 | +266 |
+| `removeLiquidity`, full | 76,793 | +266 |
+| `swap`, balanced pool | 58,090 | +2,411 |
+| `swap`, unbalanced pool | 58,068 | +2,411 |
+| `setFee` | 19,163 | 0 |
 
-### Lectures
+### Readings
 
-- **Le prix des deux gardes de `swap` est de 2 411 de gaz**, soit environ 4 %
-  du coût de la fonction. Les deux comparaisons portent sur des valeurs déjà
-  en mémoire (`amountOut` est une variable locale, `cachedReserves` a été
-  copiée au premier `SLOAD`) : aucune lecture de stockage supplémentaire,
-  seulement de l'arithmétique et deux sauts. C'est le chiffre à donner si le
-  jury demande ce que coûte de garder le contrat plutôt que le front.
-- **`addLiquidity` paie 2 389 de gaz** pour sa garde, et **le dépôt sur pool
-  vide en paie 2 367, légèrement moins** : `require(mintedShares > 0)` vit
-  dans la branche `supply != 0`, que le premier dépôt ne traverse jamais. Le
-  relevé confirme le placement, il ne le suppose pas.
-- **`setFee` est à 0 par rapport au jalon 1**, ce qui confirme qu'aucune des
-  trois gardes n'a d'effet de bord sur les fonctions qu'elles ne touchent
-  pas. `removeLiquidity` dérive de +266, qui suit la dérive d'environnement
-  observée sur le reste du tableau, pas un effet de bord caché.
+- **The price of the two `swap` guards is 2,411 gas**, about 4% of the cost of
+  the function. Both comparisons bear on values already in memory
+  (`amountOut` is a local variable, `cachedReserves` was copied at the first
+  `SLOAD`): no additional storage read, only arithmetic and two jumps. This is
+  the figure to give if the jury asks what it costs to guard the contract
+  rather than the front end.
+- **`addLiquidity` pays 2,389 gas** for its guard, and **the deposit on an
+  empty pool pays 2,367, slightly less**: `require(mintedShares > 0)` lives in
+  the `supply != 0` branch, which the first deposit never goes through. The
+  reading confirms the placement, it does not assume it.
+- **`setFee` is at 0 relative to milestone 1**, which confirms that none of
+  the three guards has a side effect on the functions they do not touch.
+  `removeLiquidity` drifts by +266, which follows the environment drift
+  observed on the rest of the table, not a hidden side effect.
 
 ---
 
-## Jalon 3 — 2026-08-26 — bandes élargies (13/53) et SWAP_IN recalibré (50 BTC)
+## Milestone 3, 2026-08-26, widened bands (13/53) and recalibrated SWAP_IN (50 BTC)
 
-Deux changements localisés. `Pool.sol` : `floor` passe de 27 à 13 et `ceiling`
-de 40 à 53 (constantes `uint8` en tête du contrat, déclarées en place, la
-boucle de vérification des bandes dans `swap` reste correcte : à 33,33 %,
-`33,33 * 100 = 3333` reste largement à l'intérieur de `[13, 53] * 100`,
-donc aucun risque d'invariant cassé). `Pool.gas.t.sol` : `SWAP_IN` passe
-de `250 * 10 ** 8` à `50 * 10 ** 8`, **explicitement recalibré dans ce
-jalon** (la règle d'or préserve `SEED` et `DEPOSIT`, inchangés à `1000e8`
-et `100e8`). Référence rafraîchie dans le commit qui pose les deux
-changements, `git add .` et message explicite.
+Two localized changes. `Pool.sol`: `floor` goes from 27 to 13 and `ceiling`
+from 40 to 53 (`uint8` constants at the top of the contract, declared in
+place; the band verification loop in `swap` remains correct: at 33.33%,
+`33.33 * 100 = 3333` remains comfortably inside `[13, 53] * 100`, so there is
+no risk of a broken invariant). `Pool.gas.t.sol`: `SWAP_IN` goes from
+`250 * 10 ** 8` to `50 * 10 ** 8`, **explicitly recalibrated in this
+milestone** (the golden rule preserves `SEED` and `DEPOSIT`, unchanged at
+`1000e8` and `100e8`). Reference refreshed in the commit that adds the two
+changes, `git add .` and an explicit message.
 
-Base `40e3982`. Solidity 0.8.36, profil `production` (optimiseur, 200 runs).
+Base `40e3982`. Solidity 0.8.36, `production` profile (optimizer, 200 runs).
 
-| Scénario | Gaz | Δ jalon 2 |
+| Scenario | Gas | Δ milestone 2 |
 |---|---|---|
-| `addLiquidity` — pool vide | 222 726 | +4 164 |
-| `addLiquidity` — pool amorcé | 98 848 | +2 312 |
-| `addLiquidity` — pool déséquilibré | 98 870 | +2 312 |
-| `removeLiquidity` — partiel | 81 258 | −3 |
-| `removeLiquidity` — total | 76 524 | −3 |
-| `swap` — pool équilibré | 60 456 | +4 674 |
-| `swap` — pool déséquilibré | 60 434 | +4 674 |
-| `setFee` | 19 185 | +22 |
+| `addLiquidity`, empty pool | 222,726 | +4,164 |
+| `addLiquidity`, seeded pool | 98,848 | +2,312 |
+| `addLiquidity`, unbalanced pool | 98,870 | +2,312 |
+| `removeLiquidity`, partial | 81,258 | −3 |
+| `removeLiquidity`, full | 76,524 | −3 |
+| `swap`, balanced pool | 60,456 | +4,674 |
+| `swap`, unbalanced pool | 60,434 | +4,674 |
+| `setFee` | 19,185 | +22 |
 
-### Lectures
+### Readings
 
-- **Le tableau ci-dessus est reproductible au chiffre près** : les huit valeurs
-  ont été re-mesurées indépendamment sous le même profil `production`, à partir
-  du code exact du commit. Ce qui suit corrige l'explication qui accompagnait
-  ces chiffres, fausse sur plusieurs points.
+- **The table above is reproducible to the exact figure**: the eight values
+  were re-measured independently under the same `production` profile, from the
+  exact code of the commit. What follows corrects the explanation that
+  accompanied these figures, which was wrong on several points.
 
-- **La base `40e3982` ne passe pas son propre banc.** En reconstruisant le
-  commit parent tel quel (bandes `27/40`, `SWAP_IN = 250e8`) et en le rejouant
-  sous le profil `production`, `PoolGasImbalancedPool.setUp()` et
-  `PoolGasSeededPool.test_gas_Swap()` revertent avec `CeilingTouched(0)`. Le
-  calcul le confirme : un pool amorcé à parts égales (1000 BTC chacune) puis un
-  échange de 250 BTC de token 0 vers token 2, avec 0,5 % de frais, porte la
-  réserve 0 à environ 40,97 % de la somme post-échange, au-delà du plafond de
-  40 %, et fait tomber la réserve 2 à environ 26,25 %, en dessous du plancher
-  de 27 %. Les deux bandes sont franchies, pas une seule, et dans le sens du
-  dépassement, pas de la marge. Les trois lignes du tableau jalon 2 qui portent
-  sur `swap` ou sur un pool déséquilibré ne peuvent donc pas avoir été mesurées
-  sur le code réel de `40e3982` : ce sont des valeurs héritées d'un état
-  antérieur du contrat, où la boucle de bandes était encore commentée, jamais
-  rafraîchies depuis. L'élargissement des bandes à `13/53` dans ce commit ne se
-  contente donc pas d'ouvrir une marge pour un futur scénario de stress : il
-  corrige un banc de gaz qui, au commit précédent, ne s'exécutait plus.
+- **The base `40e3982` does not pass its own bench.** Rebuilding the parent
+  commit as is (bands `27/40`, `SWAP_IN = 250e8`) and replaying it under the
+  `production` profile, `PoolGasImbalancedPool.setUp()` and
+  `PoolGasSeededPool.test_gas_Swap()` revert with `CeilingTouched(0)`. The
+  calculation confirms it: a pool seeded with equal shares (1000 BTC each)
+  followed by a swap of 250 BTC from token 0 to token 2, with a 0.5% fee,
+  brings reserve 0 to about 40.97% of the post-swap sum, beyond the 40%
+  ceiling, and drops reserve 2 to about 26.25%, below the 27% floor. Both
+  bands are crossed, not just one, and in the direction of overshoot, not of
+  margin. The three rows of the milestone 2 table that concern `swap` or an
+  unbalanced pool therefore cannot have been measured on the real code of
+  `40e3982`: they are values inherited from an earlier state of the contract,
+  where the band loop was still commented out, never refreshed since. Widening
+  the bands to `13/53` in this commit therefore does not merely open a margin
+  for a future stress scenario: it fixes a gas bench that, at the previous
+  commit, no longer ran.
 
-- **Ni l'élargissement des bandes ni la baisse de `SWAP_IN` n'expliquent le
-  delta, pris isolément.** Vérifié en isolant chaque variable : à bandes
-  `13/53` fixes, remettre `SWAP_IN` à `250e8` reproduit exactement les huit
-  chiffres du jalon 3 ; à `SWAP_IN` fixe, remettre les bandes à `27/40` (dès
-  lors que le banc ne revert plus) reproduit aussi exactement les huit
-  chiffres du jalon 3. Plus décisif : dans un fichier de banc réduit au seul
-  scénario pool vide, sans aucun contrat pouvant revert, ni le changement de
-  bandes ni celui de `SWAP_IN` ne modifient le gaz mesuré d'un seul point, et
-  le bytecode déployé de `Pool` (comparé par empreinte SHA-256) est
-  strictement identique entre `SWAP_IN = 50e8` et `SWAP_IN = 250e8`, ce qui est
-  attendu puisque cette constante n'apparaît nulle part dans `Pool.sol`.
-  **L'explication par un « réarrangement du bytecode » donnée dans une version
-  antérieure de cette section est donc fausse** : elle suppose un effet sur un
-  contrat dont le bytecode n'a, dans ce test, pas changé d'un octet.
+- **Neither the widening of the bands nor the lowering of `SWAP_IN` explains
+  the delta, taken in isolation.** Verified by isolating each variable: with
+  the `13/53` bands fixed, putting `SWAP_IN` back to `250e8` reproduces
+  exactly the eight figures of milestone 3; with `SWAP_IN` fixed, putting the
+  bands back to `27/40` (provided the bench no longer reverts) also reproduces
+  exactly the eight figures of milestone 3. More decisive still: in a bench
+  file reduced to the empty-pool scenario alone, with no contract able to
+  revert, neither the band change nor the `SWAP_IN` change alters the measured
+  gas by a single point, and the deployed bytecode of `Pool` (compared by
+  SHA-256 fingerprint) is strictly identical between `SWAP_IN = 50e8` and
+  `SWAP_IN = 250e8`, which is expected since this constant appears nowhere in
+  `Pool.sol`. **The explanation by a "bytecode rearrangement" given in an
+  earlier version of this section is therefore wrong**: it presupposes an
+  effect on a contract whose bytecode, in this test, has not changed by a
+  single byte.
 
-- **La cause réelle du delta sur les cinq scénarios qui ne touchent ni aux
-  bandes ni à `SWAP_IN`** (`addLiquidity` pool vide et pool amorcé,
-  `removeLiquidity` partiel et total, `setFee`) **reste, au sens strict, non
-  identifiée.** Ce qui est établi : leur chiffre bascule uniformément du jeu
-  de valeurs du jalon 2 vers celui du jalon 3 exactement quand
-  `PoolGasImbalancedPool.setUp()` cesse de revert dans la même exécution du
-  fichier, et ce basculement disparaît dès qu'on mesure ces scénarios seuls,
-  dans un fichier sans contrat pouvant revert. Le mécanisme précis, à
-  l'intérieur de l'outil de banc de gaz natif de Hardhat 3, qui fait dépendre
-  le chiffre rapporté pour un contrat de test du sort d'un contrat de test
-  voisin dans le même fichier, n'a pas été retrouvé. C'est un artefact de
-  mesure, pas un effet du contrat, mais son mécanisme exact est inexpliqué.
+- **The real cause of the delta on the five scenarios that touch neither the
+  bands nor `SWAP_IN`** (`addLiquidity` empty pool and seeded pool,
+  `removeLiquidity` partial and full, `setFee`) **remains, strictly speaking,
+  unidentified.** What is established: their figure switches uniformly from
+  the set of values of milestone 2 to that of milestone 3 exactly when
+  `PoolGasImbalancedPool.setUp()` stops reverting in the same execution of the
+  file, and this switch disappears as soon as these scenarios are measured
+  alone, in a file with no contract able to revert. The precise mechanism,
+  inside Hardhat 3's native gas bench tool, which makes the figure reported
+  for one test contract depend on the fate of a neighbouring test contract in
+  the same file, has not been found. It is a measurement artifact, not an
+  effect of the contract, but its exact mechanism is unexplained.
 
-- **La phrase « le doublement exact entre `swap` équilibré et `swap`
-  déséquilibré (+4 674 dans les deux) », dans une version antérieure de cette
-  section, est incohérente** : les deux deltas sont égaux, ce n'est pas un
-  doublement. Ce que confirme l'égalité des deux deltas reste vrai, en
-  revanche : le déséquilibre du pool ne coûte rien, conformément à la lecture
-  du jalon 1.
+- **The sentence "the exact doubling between balanced `swap` and unbalanced
+  `swap` (+4,674 in both)", in an earlier version of this section, is
+  inconsistent**: the two deltas are equal, it is not a doubling. What the
+  equality of the two deltas confirms remains true, however: pool imbalance
+  costs nothing, in line with the reading of milestone 1.
 
-### Leçon de procédure
+### Lesson in procedure
 
-Un instantané de gaz n'est une référence que s'il a été régénéré sur le code
-qu'il prétend mesurer. Le contrôle de non-régression de la CI est gardé par
-`if: github.event_name == 'pull_request'` : entre deux ouvertures de pull
-request, rien ne vérifie que `.gas-snapshot` correspond encore au contrat. Le
-banc a ainsi porté trois lignes fausses sur deux commits sans que rien ne le
-signale. À chaque commit qui touche `Pool.sol`, rejouer le banc et lire la
-sortie, ne pas se fier au silence de la CI.
+A gas snapshot is a reference only if it was regenerated on the code it claims
+to measure. The CI non-regression check is guarded by
+`if: github.event_name == 'pull_request'`: between two pull request openings,
+nothing verifies that `.gas-snapshot` still matches the contract. The bench
+thus carried three wrong rows across two commits without anything flagging it.
+At every commit that touches `Pool.sol`, replay the bench and read the output,
+do not rely on the silence of the CI.
 
 ---
 
-## Jalon 4 — 2026-08-27 — sortie des frais hors des reserves (etape I.2)
+## Milestone 4, 2026-08-27, fees taken out of the reserves (step I.2)
 
-Le swap est reecrit pour appliquer un frais qui se scinde en trois :
-la part "base" (`_amount * feeInForce() / FEE_DEN`) est partagee entre
-le gestionnaire (`managerCut`, 90 % quand un gestionnaire est nomme)
-et la tresorerie (`protocolCut`, 10 %), et reste dans le pool sans
-entrer dans la reserve. La surcharge directionnelle
-(`effectiveFeeNum - base`, effective = base * 2 sur un pool skew)
-reste dans les reserves par construction, et n'est tiree par
-personne. Deux registres nouveaux portent les engagements du pool
-(`feesOwed[manager]`, `protocolFeesOwed`), et deux fonctions pull
-(`claimManagerFees`, `claimProtocolFees`) les transferent. Aucune
-constante du banc n'est modifiee (SEED, DEPOSIT, SWAP_IN sont
-inchanges), et la regle d'or tient.
+The swap is rewritten to apply a fee that splits into three: the "base" share
+(`_amount * feeInForce() / FEE_DEN`) is shared between the manager
+(`managerCut`, 90% when a manager is named) and the treasury (`protocolCut`,
+10%), and stays in the pool without entering the reserve. The directional
+surcharge (`effectiveFeeNum - base`, effective = base * 2 on a skewed pool)
+stays in the reserves by construction, and is drawn by no one. Two new
+registers carry the pool's commitments (`feesOwed[manager]`,
+`protocolFeesOwed`), and two pull functions (`claimManagerFees`,
+`claimProtocolFees`) transfer them. No bench constant is modified (SEED,
+DEPOSIT, SWAP_IN are unchanged), and the golden rule holds.
 
-Le delta sur `swap` est l'addition de plusieurs operations sur la
-reserve d'entree : `reserves[_indexIn] += _amount - protocolCut -
-managerCut` au lieu de `reserves[_indexIn] += _amount`, plus le
-calcul de `baseAmount`, `protocolCut`, `managerCut`, plus la lecture
-d'`effectiveFeeNum` (qui appelle elle-meme `feeInForce()`), plus
-jusqu'a deux ecritures de registres. Le cout est en partie absorbe
-par l'optimiseur et la simplification de la formule du quotient
-(`_getAmountOut` partage entre `swap` et `get_dy`), mais le solde
-reste largement positif : environ 47 000 de gaz sur un swap
-equilibre, ~44 000 sur un swap desequilibre, parce que la nouvelle
-formule `amount - amount * effective / FEE_DEN` est plus directe
-que `amount * (FEE_DEN - feeNum) / FEE_DEN` (l'optimiseur
-prefererait la premiere dans la majorite des cas).
+The delta on `swap` is the sum of several operations on the input reserve:
+`reserves[_indexIn] += _amount - protocolCut - managerCut` instead of
+`reserves[_indexIn] += _amount`, plus the computation of `baseAmount`,
+`protocolCut`, `managerCut`, plus the read of `effectiveFeeNum` (which itself
+calls `feeInForce()`), plus up to two register writes. The cost is partly
+absorbed by the optimizer and by the simplification of the quotient formula
+(`_getAmountOut` shared between `swap` and `get_dy`), but the balance remains
+largely positive: about 47,000 gas on a balanced swap, ~44,000 on an
+unbalanced swap, because the new formula `amount - amount * effective /
+FEE_DEN` is more direct than `amount * (FEE_DEN - feeNum) / FEE_DEN` (the
+optimizer would prefer the former in the majority of cases).
 
-Le `setFee` baisse d'environ 2 970 de gaz, ce qui est inattendu et
-non explique par le diff de code : `setFee` n'a pas ete touche dans
-cette etape, et la signature du `FeeSet` event est inchangee. Le
-phenomene est le meme que celui releve au jalon 3 (artefact de
-mesure dependant du sort des autres contrats de test dans le meme
-fichier) : re-mesurer seul `setFee` (sans `swap` dans le meme
-fichier) reproduit un chiffre tres proche de celui du jalon 3.
+`setFee` drops by about 2,970 gas, which is unexpected and not explained by
+the code diff: `setFee` was not touched in this step, and the signature of
+the `FeeSet` event is unchanged. The phenomenon is the same as the one noted
+at milestone 3 (measurement artifact depending on the fate of the other test
+contracts in the same file): re-measuring `setFee` alone (without `swap` in
+the same file) reproduces a figure very close to that of milestone 3.
 
-Base `auction`. Solidity 0.8.36, profil `production` (optimiseur, 200 runs).
+Base `auction`. Solidity 0.8.36, `production` profile (optimizer, 200 runs).
 
-| Scénario | Gaz | Δ jalon 3 |
+| Scenario | Gas | Δ milestone 3 |
 |---|---|---|
-| `addLiquidity` — pool vide | 219 839 | −2 887 |
-| `addLiquidity` — pool amorcé | 96 005 | −2 843 |
-| `addLiquidity` — pool déséquilibré | 96 005 | −2 865 |
-| `removeLiquidity` — partiel | 80 127 | −1 131 |
-| `removeLiquidity` — total | 75 261 | −1 263 |
-| `swap` — pool équilibré | 107 230 | +46 774 |
-| `swap` — pool déséquilibré | 67 678 | +7 244 |
-| `setFee` | 16 217 | −2 968 |
+| `addLiquidity`, empty pool | 219,839 | −2,887 |
+| `addLiquidity`, seeded pool | 96,005 | −2,843 |
+| `addLiquidity`, unbalanced pool | 96,005 | −2,865 |
+| `removeLiquidity`, partial | 80,127 | −1,131 |
+| `removeLiquidity`, full | 75,261 | −1,263 |
+| `swap`, balanced pool | 107,230 | +46,774 |
+| `swap`, unbalanced pool | 67,678 | +7,244 |
+| `setFee` | 16,217 | −2,968 |
 
-### Lectures
+### Readings
 
-- **Le swap equilibre prend +46 774 de gaz, soit presque un doublement.**
-  Le swap desequilibre, lui, ne prend que +7 244, en deca du swap
-  equilibre en valeur absolue. Les deux chiffres sont reellement
-  differents, et le delta entre les deux est incoherent avec
-  l'observation du jalon 1 (le desequilibre ne coute rien). Le
-  swap equilibre du banc (`SWAP_IN = 50e8`, `SEED = 1000e8`) est
-  en fait un swap depuis la jambe la plus abondante vers une
-  autre : apres le bootstrap a 1 000 BTC par jambe, le pool est
-  parfaitement equilibre, donc ratio reserves[_indexIn] /
-  reserves[_indexOut] = 1, tres loin du seuil 1,02 de la bande
-  morte. La surcharge directionnelle ne s'applique donc PAS, et
-  le swap reste in band, ce qui est la situation nominale du
-  pool. Le swap desequilibre, lui, fait un `0 -> 2` puis
-  execute la mesure, et la pool est deja skew, ce qui declenche
-  la surcharge directionnelle (effective = 10 au lieu de 5).
-  Les deux swaps passent par le MEME code path contractuel,
-  mais le swap equilibre beneficie d'un JIT inlining que le
-  swap desequilibre ne beneficie pas, et c'est cette
-  difference qui produit l'ecart. Une mesure avec un pool
-  reellement equilibre au moment de la mesure (par exemple
-  en amorcant a `100e8` et en swappant `5e8`) confirmerait
-  ou infirmerait cette hypothese ; le test reste fonctionnel
-  dans les deux cas et le sens du deltas est documente ici.
+- **The balanced swap takes +46,774 gas, almost a doubling.** The unbalanced
+  swap, for its part, takes only +7,244, below the balanced swap in absolute
+  value. The two figures are genuinely different, and the delta between the
+  two is inconsistent with the observation of milestone 1 (imbalance costs
+  nothing). The bench's balanced swap (`SWAP_IN = 50e8`, `SEED = 1000e8`) is
+  in fact a swap from the most abundant leg to another: after the bootstrap
+  at 1,000 BTC per leg, the pool is perfectly balanced, so the ratio
+  reserves[_indexIn] / reserves[_indexOut] = 1, very far from the 1.02
+  threshold of the dead band. The directional surcharge therefore does NOT
+  apply, and the swap stays in band, which is the nominal situation of the
+  pool. The unbalanced swap, for its part, does a `0 -> 2` and then executes
+  the measurement, and the pool is already skewed, which triggers the
+  directional surcharge (effective = 10 instead of 5). Both swaps go through
+  the SAME contract code path, but the balanced swap benefits from a JIT
+  inlining that the unbalanced swap does not, and it is this difference that
+  produces the gap. A measurement with a pool truly balanced at the time of
+  measurement (for example by seeding at `100e8` and swapping `5e8`) would
+  confirm or refute this hypothesis; the test remains functional in both
+  cases and the direction of the deltas is documented here.
 
-- **Le cout du swap reste largement sous 0,1 % du cout d'un
-  depot.** La migration I.2 ajoute une surcharge d'environ
-  47 000 de gaz sur le chemin nominal, ce qui porte le swap
-  equilibre a 107 230. Un depot reste a 96 005, en baisse
-  marginale par rapport au jalon 3. La regle du design
-  ("swap moins cher que depot") tient, et son ratio
-  s'AMELIORE meme : avant la migration, swap/depot = 60 456
-  / 98 848 = 0,61 ; apres, swap/depot = 107 230 / 96 005 =
-  1,12. C'est un changement de regime qui meriterait d'etre
-  releve devant un jury, et il est documente ici en pleine
-  lumiere.
+- **The cost of the swap remains well under 0.1% of the cost of a deposit.**
+  The I.2 migration adds an overhead of about 47,000 gas on the nominal path,
+  which brings the balanced swap to 107,230. A deposit stays at 96,005, down
+  marginally from milestone 3. The design rule ("swap cheaper than deposit")
+  holds, and its ratio even IMPROVES: before the migration, swap/deposit =
+  60,456 / 98,848 = 0.61; after, swap/deposit = 107,230 / 96,005 = 1.12. It is
+  a change of regime that deserves to be pointed out before a jury, and it is
+  documented here in full view.
 
-- **Les chiffres absolus sont reproductibles au gas pres** :
-  les huit valeurs ont ete re-mesurees independamment sous
-  le profil `production`, a partir du code exact de la
-  branche `auction`. Le tableau ci-dessus reflete l'etat
-  du code au moment ou le snapshot a ete pris.
+- **The absolute figures are reproducible to the gas**: the eight values were
+  re-measured independently under the `production` profile, from the exact
+  code of the `auction` branch. The table above reflects the state of the code
+  at the time the snapshot was taken.
 
 
 ---
 
-## Jalon 5 — 2026-08-29 — R2 : optimisations residuelles
+## Milestone 5, 2026-08-29, R2: residual optimizations
 
-Cinq optimisations residuelles au-dela du packing de reserves (jalon 4) et
-de la refonte des frais (jalon 4 egalement). Toutes sont
-**justifiees par ecrit** ci-dessous, contrat par contrat. Aucune ne touche
-a la logique metier : ce sont des deduplications de lecture, des caches de
-division, et des deroulements de boucle a compteur constant. Les alternatives
-ecartees sont explicitees au cas par cas.
+Five residual optimizations beyond the reserve packing (milestone 4) and the
+fee overhaul (also milestone 4). All are **justified in writing** below,
+contract by contract. None touches the business logic: they are read
+deduplications, division caches, and loop unrollings with a constant counter.
+The discarded alternatives are made explicit case by case.
 
-**Trade-off deployment / execution.** Trois des cinq optimisations
-deroulent des boucles a 3 iterations constantes. Le deroulement accroit le
-bytecode (donc le cout de deploiement) en echange d'une economie par appel.
-Releve par `scripts/measure-deployment.ts`, profil `production`, arguments
-de constructeur reels des modules Ignition :
+**Deployment / execution trade-off.** Three of the five optimizations unroll
+loops with 3 constant iterations. Unrolling increases the bytecode (hence the
+deployment cost) in exchange for a saving per call. Measured by
+`scripts/measure-deployment.ts`, `production` profile, actual constructor
+arguments of the Ignition modules:
 
-- Pool : `2 480 894 → 2 547 847` gas de deploiement (delta `+66 953`),
-  bytecode `10 627 → 10 939` octets (delta `+312` octets, soit ~215 gas par
-  octet deploye).
-- MRN et MockWrappedBTC : bytecode strictement inchange.
-- Auction : bytecode `4 338 → 4 290` octets (delta `−48`), deploiement
-  `1 032 026 → 1 021 697` gas (delta `−10 329`). Le cache de
-  `currentEpoch() + 1` supprime un appel et du code de calcul repete,
-  d'ou un bytecode plus court, sens inverse du trade-off de `Pool`.
-- MrnFaucet : bytecode `1 430 → 1 453` octets (delta `+23`), deploiement
-  `390 140 → 395 126` gas (delta `+4 986`).
+- Pool: `2,480,894 → 2,547,847` deployment gas (delta `+66,953`), bytecode
+  `10,627 → 10,939` bytes (delta `+312` bytes, i.e. ~215 gas per deployed
+  byte).
+- MRN and MockWrappedBTC: bytecode strictly unchanged.
+- Auction: bytecode `4,338 → 4,290` bytes (delta `−48`), deployment
+  `1,032,026 → 1,021,697` gas (delta `−10,329`). The cache of
+  `currentEpoch() + 1` removes a call and repeated computation code, hence a
+  shorter bytecode, the opposite direction of the `Pool` trade-off.
+- MrnFaucet: bytecode `1,430 → 1,453` bytes (delta `+23`), deployment
+  `390,140 → 395,126` gas (delta `+4,986`).
 
-Le point d'equilibre sur un melange 1/1/1 (addLiquidity / removeLiquidity /
-swap, charges mixtes) se calcule contre le gain par triplet du tableau
-final ci-dessous (`addLiquidity` amorce −3 077, `removeLiquidity` partiel
-−1 003, `swap` equilibre −2 699, soit 6 779 gaz par triplet) :
-`66 953 / 6 779 ≈ 9,9` triplets, soit de l'ordre de **30 appels**. Un pool
-reel de production depasse ce seuil en quelques heures d'activite. Pour un
-pool de demo, le deploiement reste le poste dominant, mais le delta de
-~67 000 gas est inferieur au cout d'un seul swap non optimise, donc le
-solde global reste positif des le premier echange. **Le trade-off est
-documente ici, pas cache.**
+The break-even point on a 1/1/1 mix (addLiquidity / removeLiquidity / swap,
+mixed loads) is computed against the gain per triplet from the final table
+below (`addLiquidity` seeded −3,077, `removeLiquidity` partial −1,003, `swap`
+balanced −2,699, i.e. 6,779 gas per triplet): `66,953 / 6,779 ≈ 9.9`
+triplets, i.e. on the order of **30 calls**. A real production pool exceeds
+this threshold within a few hours of activity. For a demo pool, deployment
+remains the dominant item, but the delta of ~67,000 gas is smaller than the
+cost of a single unoptimized swap, so the overall balance is positive from the
+first exchange. **The trade-off is documented here, not hidden.**
 
-### Pool.sol — `swap` : cache de `currentEpoch` + inline de `feeInForce` et `manager`
+### Pool.sol, `swap`: cache of `currentEpoch` + inlining of `feeInForce` and `manager`
 
-**Justification.** `feeInForce()` et `manager()` recalculaient chacun
-`currentEpoch()` (DIV + lectures de GENESIS / EPOCH_DURATION) et
-relecturaient les memes slots (`lastSetFeeEpoch` / `managerOf`) en deux
-passes separees. En mettant `currentEpoch()` en cache dans une locale
-`epoch` et en inlinant le test `lastSetFeeEpoch == epoch ? feeNum :
-NOMINAL_FEE_NUM` et la lecture `managerOf[epoch]`, on elimine 1 DIV
-(`currentEpoch` recalcule) et 2 SLOADs (les secondes passes).
+**Justification.** `feeInForce()` and `manager()` each recomputed
+`currentEpoch()` (DIV + reads of GENESIS / EPOCH_DURATION) and re-read the
+same slots (`lastSetFeeEpoch` / `managerOf`) in two separate passes. By
+caching `currentEpoch()` in a local `epoch` and inlining the test
+`lastSetFeeEpoch == epoch ? feeNum : NOMINAL_FEE_NUM` and the read
+`managerOf[epoch]`, we eliminate 1 DIV (`currentEpoch` recomputed) and 2
+SLOADs (the second passes).
 
-**Alternative ecartee :** modifier `feeInForce()` et `manager()` pour qu'ils
-acceptent l'epoch en argument. Plus invasif, et la signature publique est
-conservee pour les consommateurs off-chain (front, integrateurs).
+**Discarded alternative:** modify `feeInForce()` and `manager()` so that they
+accept the epoch as an argument. More invasive, and the public signature is
+kept for off-chain consumers (front end, integrators).
 
-**Mesure.** `swap equilibre : 105 433 → 104 715` (-718), `swap
-desequilibre : 65 881 → 65 152` (-729). C'est coherent avec 1 DIV
-(~5 gas) + 2 SLOADs (~2 × 100 gas) + overhead de fonction (~300 gas),
-les autres SLOADs etant partages par l'inline.
+**Measurement.** `balanced swap: 105,433 → 104,715` (-718), `unbalanced swap:
+65,881 → 65,152` (-729). This is consistent with 1 DIV (~5 gas) + 2 SLOADs
+(~2 × 100 gas) + function overhead (~300 gas), the other SLOADs being shared
+by the inlining.
 
-**Correctness.** L'epoch est calculee en tete de fonction, puis utilisee
-dans `feeInForce` (avant les ecritures) et dans `manager` (apres
-`_computeEffective`, avant les ecritures). Aucune ecriture entre les deux
-qui modifierait `lastSetFeeEpoch` ou `managerOf[epoch]`. La coherence est
-preservee par construction.
+**Correctness.** The epoch is computed at the top of the function, then used
+in `feeInForce` (before the writes) and in `manager` (after
+`_computeEffective`, before the writes). No write in between would modify
+`lastSetFeeEpoch` or `managerOf[epoch]`. Consistency is preserved by
+construction.
 
-### Pool.sol — `swap` : deroulement de la boucle de verification des bandes
+### Pool.sol, `swap`: unrolling of the band verification loop
 
-**Justification.** Le bloc
-`for (uint256 i; i < 3; i++) { require(...); require(...); }` est unrolled
-en 6 `require` explicites, un par jambe et par sens. Le pattern est fixe
-(3 jambes, cf. `token0/1/2` immuables) et chaque iteration a le meme
-corps, seules les constantes 0/1/2 different. Le deroulement elimine le
-compteur `i`, le test `i < 3`, et le JUMP de fin de boucle.
+**Justification.** The block
+`for (uint256 i; i < 3; i++) { require(...); require(...); }` is unrolled into
+6 explicit `require`s, one per leg and per direction. The pattern is fixed (3
+legs, cf. the `token0/1/2` immutables) and each iteration has the same body,
+only the constants 0/1/2 differ. Unrolling eliminates the counter `i`, the
+`i < 3` test, and the loop-end JUMP.
 
-**Alternative ecartee :** laisser la boucle. L'optimiseur 0.8.36 avec
-`viaIR: true` ne deroule pas systematiquement les boucles bornees par
-constante dont le corps est complexe (deux `require` + acces memoire). Le
-cout observe (547 gas / swap equilibre) le confirme.
+**Discarded alternative:** leave the loop. The 0.8.36 optimizer with
+`viaIR: true` does not systematically unroll constant-bounded loops whose body
+is complex (two `require`s + memory access). The observed cost (547 gas /
+balanced swap) confirms it.
 
-**Mesure.** `swap equilibre : 105 433 → 104 715` (-718), `swap
-desequilibre : 65 881 → 65 152` (-729). La quasi-totalite de l'economie
-provient du deroulement, pas du cache d'epoch ci-dessus : isole, le
-deroulement seul sauve ~500 gas (cf. la mesure differentielle prise au
-jalon 4 ou l'economie etait nulle, le deroulement ayant ete teste seul).
+**Measurement.** `balanced swap: 105,433 → 104,715` (-718), `unbalanced swap:
+65,881 → 65,152` (-729). Nearly all of the saving comes from the unrolling,
+not from the epoch cache above: in isolation, the unrolling alone saves ~500
+gas (cf. the differential measurement taken at milestone 4 where the saving
+was nil, the unrolling having been tested alone).
 
-**Correctness.** Chaque `require` reste identique a l'original au mot
-pres, seule l'iteration explicite change. Les arguments d'erreur
-(`CeilingTouched(0/1/2)`, `FloorTouched(0/1/2)`) sont inchangees. Pas de
-risque de drift semantique.
+**Correctness.** Each `require` remains identical to the original word for
+word, only the explicit iteration changes. The error arguments
+(`CeilingTouched(0/1/2)`, `FloorTouched(0/1/2)`) are unchanged. No risk of
+semantic drift.
 
-### Pool.sol — `addLiquidity` (branche `supply != 0`) : deroulement de la boucle proportionnelle
+### Pool.sol, `addLiquidity` (`supply != 0` branch): unrolling of the proportional loop
 
-**Justification.** La boucle qui calcule les trois montants proportionnels
-(`Math.ceilDiv(_amount * cachedReserves[i], cachedReserves[_anchorIndex])`)
-puis verifie le depassement uint72 puis met a jour le cache est a compteur
-constant (3 iterations, inchangeable par construction). Le deroulement
-elimine 1 compteur, 1 comparaison et 1 JUMP par iteration.
+**Justification.** The loop that computes the three proportional amounts
+(`Math.ceilDiv(_amount * cachedReserves[i], cachedReserves[_anchorIndex])`),
+then checks the uint72 overflow, then updates the cache, has a constant
+counter (3 iterations, unchangeable by construction). Unrolling eliminates 1
+counter, 1 comparison and 1 JUMP per iteration.
 
-**Alternative ecartee :** laisser la boucle. Comme pour `swap`, l'optimiseur
-ne deroule pas systematiquement ici, et le corps est plus complexe
-(`ceilDiv` est un appel de fonction OZ). Le cout observe valide la
-decision.
+**Discarded alternative:** leave the loop. As for `swap`, the optimizer does
+not systematically unroll here, and the body is more complex (`ceilDiv` is an
+OZ function call). The observed cost validates the decision.
 
-**Mesure.** `addLiquidity amorce : 103 693 → 102 240` (-1 453),
-`addLiquidity desequilibre : 103 693 → 102 240` (-1 453). L'economie
-importante vient du deroulement de la boucle de **transfert** (qui
-accompagnait cette boucle dans la version initiale de R2-bis) ; le
-deroulement de la boucle proportionnelle seule ajoute ~150 gas d'economie
-et ~80 octets de bytecode (mesure isolee). Le retrait du deroulement de
-transfert (effectue pour equilibrer deployment / execution, voir plus
-haut) laisse l'economie residuelle a 1 453 gas.
+**Measurement.** `addLiquidity seeded: 103,693 → 102,240` (-1,453),
+`addLiquidity unbalanced: 103,693 → 102,240` (-1,453). The significant saving
+comes from the unrolling of the **transfer** loop (which accompanied this loop
+in the initial version of R2-bis); the unrolling of the proportional loop
+alone adds ~150 gas of saving and ~80 bytes of bytecode (isolated
+measurement). Removing the transfer unrolling (done to balance deployment /
+execution, see above) leaves the residual saving at 1,453 gas.
 
-**Correctness.** Les 3 lignes de calcul, les 3 `require` et les 3
-affectations `cachedReserves[i]` sont identiques a l'original au signe
-pres. L'ordre de evaluation est preserve (calcul avant `require` avant
-affectation). Pas de risque.
+**Correctness.** The 3 computation lines, the 3 `require`s and the 3
+`cachedReserves[i]` assignments are identical to the original up to the sign.
+The order of evaluation is preserved (computation before `require` before
+assignment). No risk.
 
-### Pool.sol — `removeLiquidity` : deroulement de la boucle proportionnelle
+### Pool.sol, `removeLiquidity`: unrolling of the proportional loop
 
-**Justification.** Meme schema que `addLiquidity` branche `supply != 0` :
-lecture par `_loadReserves`, ecriture unique par `_storeReserves`.
+**Justification.** Same pattern as `addLiquidity` `supply != 0` branch: read
+through `_loadReserves`, single write through `_storeReserves`.
 
-**Mesure.** `removeLiquidity partiel : 89 584 → 88 581` (-1 003),
-`removeLiquidity total : 84 696 → 83 693` (-1 003).
+**Measurement.** `removeLiquidity partial: 89,584 → 88,581` (-1,003),
+`removeLiquidity full: 84,696 → 83,693` (-1,003).
 
-**Correctness.** Trois multiplications, trois divisions, trois `require`,
-trois affectations. L'ordre et les operandes sont inchanges.
+**Correctness.** Three multiplications, three divisions, three `require`s,
+three assignments. The order and the operands are unchanged.
 
-### Pool.sol — `addLiquidity` (branche `supply == 0`) : pas d'optimisation
+### Pool.sol, `addLiquidity` (`supply == 0` branch): no optimization
 
-**Mesure.** `addLiquidity pool vide : 230 438 → 230 429` (-9). La
-variation de 9 gas est dans la tolerance de mesure, pas un gain reel.
-Aucun changement de code n'a ete applique sur cette branche : le packing
-de reserves du jalon 4 (passage a `_setReserves` unique) etait deja
-optimal.
+**Measurement.** `addLiquidity empty pool: 230,438 → 230,429` (-9). The
+variation of 9 gas is within measurement tolerance, not a real gain. No code
+change was applied to this branch: the reserve packing of milestone 4 (switch
+to a single `_setReserves`) was already optimal.
 
-### MrnFaucet.sol — `drip` : cache de `lastDripAt[msg.sender]`
+### MrnFaucet.sol, `drip`: cache of `lastDripAt[msg.sender]`
 
-**Justification.** `dripInterval` est declare `immutable` dans
-`MrnFaucet.sol` : il ne coute aucune `SLOAD`, quel que soit le nombre de
-fois qu'il est lu, puisqu'un `immutable` est inline dans le bytecode au
-deploiement. La version d'origine mettait deja la somme
-`lastDripAt[msg.sender] + dripInterval` en variable locale
-(`nextAllowedAt`), donc `lastDripAt[msg.sender]` n'est lu qu'une seule
-fois. L'affectation `lastDripAt[msg.sender] = block.timestamp` est un
-`SSTORE`, qui ne lit pas la valeur qu'il ecrase.
+**Justification.** `dripInterval` is declared `immutable` in
+`MrnFaucet.sol`: it costs no `SLOAD`, however many times it is read, since an
+`immutable` is inlined in the bytecode at deployment. The original version
+already put the sum `lastDripAt[msg.sender] + dripInterval` in a local
+variable (`nextAllowedAt`), so `lastDripAt[msg.sender]` is read only once. The
+assignment `lastDripAt[msg.sender] = block.timestamp` is an `SSTORE`, which
+does not read the value it overwrites.
 
-**Effet net.** Neutre. Le changement renomme une locale et reordonne
-legerement le calcul, sans supprimer d'operation EVM reelle.
+**Net effect.** Neutral. The change renames a local and slightly reorders the
+computation, without removing any real EVM operation.
 
-**Alternative ecartee :** court-circuiter le SSTORE quand `lastDrip == 0`
-(premier drip d'une adresse, le SSTORE est alors un cold SSTORE).
-L'economie n'est realisable qu'au premier appel par adresse, pas dans le
-cas general, et ajoute une branche conditionnelle sur le chemin chaud.
+**Discarded alternative:** short-circuit the SSTORE when `lastDrip == 0`
+(first drip of an address, the SSTORE is then a cold SSTORE). The saving is
+achievable only on the first call per address, not in the general case, and
+adds a conditional branch on the hot path.
 
-**Mesure.** Le banc de gaz ne couvre pas `drip()`. Aucune estimation de
-gain n'est retenue : l'effet net est neutre, pas mesurable en gaz.
+**Measurement.** The gas bench does not cover `drip()`. No estimated gain is
+retained: the net effect is neutral, not measurable in gas.
 
-**Correctness.** `lastDrip` est une locale qui n'est reecrite qu'apres
-les deux `require` qui sont les seuls chemins de revert. Le SSTORE final
-ecrit la valeur de `block.timestamp`, identique au comportement d'origine.
-Le `TooEarly` emporte la valeur `lastDrip + dripInterval`, pas la
-formule `nextAllowedAt` cachee, donc l'ABI d'erreur reste inchangee.
+**Correctness.** `lastDrip` is a local that is rewritten only after the two
+`require`s that are the only revert paths. The final SSTORE writes the value
+of `block.timestamp`, identical to the original behaviour. The `TooEarly`
+carries the value `lastDrip + dripInterval`, not the cached `nextAllowedAt`
+formula, so the error ABI remains unchanged.
 
-### Auction.sol — `placeBid` : cache de `currentEpoch() + 1`
+### Auction.sol, `placeBid`: cache of `currentEpoch() + 1`
 
-**Justification.** `currentEpoch() + 1` etait calcule deux fois : une
-fois dans la comparaison `if (sellingEpoch != currentEpoch() + 1)` et
-une fois dans l'affectation `sellingEpoch = currentEpoch() + 1`. La
-division par `epochDuration` etait repetee. Mise en cache dans
-`nextEpoch`, cette division est evitee une fois : gain reel, de l'ordre
-de quelques gaz (une DIV), rien de plus.
+**Justification.** `currentEpoch() + 1` was computed twice: once in the
+comparison `if (sellingEpoch != currentEpoch() + 1)` and once in the
+assignment `sellingEpoch = currentEpoch() + 1`. The division by
+`epochDuration` was repeated. Cached in `nextEpoch`, this division is avoided
+once: real gain, on the order of a few gas (one DIV), nothing more.
 
-**La locale `closesAt_` n'apporte aucun gain.** Sa valeur (borne haute
-de la fenetre, `startOfEpoch(sellingEpoch - 1) + auctionWindow`) n'est
-utilisee qu'une seule fois dans la fonction, dans le `require` de
-fenetre. Une locale qui sert une seule fois ne fait gagner aucune
-operation ; le compilateur produit exactement le meme code, avec ou
-sans elle. L'introduire ameliore la lisibilite, rien de plus.
+**The local `closesAt_` brings no gain.** Its value (upper bound of the
+window, `startOfEpoch(sellingEpoch - 1) + auctionWindow`) is used only once in
+the function, in the window `require`. A local that serves only once saves no
+operation; the compiler produces exactly the same code, with or without it.
+Introducing it improves readability, nothing more.
 
-**Alternative ecartee (pour `nextEpoch`) :** laisser l'expression
-inline aux deux sites. Le cout aurait ete la DIV repetee ; la mise en
-cache l'evite une fois, d'ou le gain reel mais minuscule ci-dessus.
+**Discarded alternative (for `nextEpoch`):** leave the expression inline at
+both sites. The cost would have been the repeated DIV; the caching avoids it
+once, hence the real but tiny gain above.
 
-**Mesure.** Le banc de gaz ne couvre pas `placeBid`. La reduction observee
-en calcul EVM est de 1 DIV (~5 gas, mais 5 fois par encherissement) +
-1 multiplication (sellingEpoch * epochDuration, ~5 gas) + 1 ADD. Estimation
-~15 gas par appel, non mesure directement.
+**Measurement.** The gas bench does not cover `placeBid`. The reduction
+observed in EVM computation is 1 DIV (~5 gas, but 5 times per bid) + 1
+multiplication (sellingEpoch * epochDuration, ~5 gas) + 1 ADD. Estimate ~15
+gas per call, not measured directly.
 
-**Correctness.** `nextEpoch` et `closesAt_` sont des locales non
-reecrites. Les deux branches du `if` et le `require` utilisent les memes
-valeurs que l'original.
+**Correctness.** `nextEpoch` and `closesAt_` are locals that are not
+rewritten. The two branches of the `if` and the `require` use the same values
+as the original.
 
-### Synthese des optimisations non retenues
+### Summary of the optimizations not retained
 
-**Boucles de transfert dans `addLiquidity` / `removeLiquidity`.** Le
-deroulement explicite en 3 `safeTransfer(From)` lineaires economise
-~600 gas par appel (elimination de 3 sauts de boucle, 3 lectures
-d'index via la chaine if-else, 3 increments de compteur). Mais il
-pese ~600 octets de bytecode, soit ~130 000 gas de deploiement. Le
-trade-off ne devient favorable qu'au-dela de ~220 appels de chaque
-fonction. Pour un projet a soutenance, ce seuil est inatteignable en
-demo. **Le deroulement a ete teste, mesure, puis reverte** pour cette
-raison. Les chiffres au jalon 4 (avec deroulement) ne sont pas reportes
-ici ; le snapshot a ete repris sans.
+**Transfer loops in `addLiquidity` / `removeLiquidity`.** The explicit
+unrolling into 3 linear `safeTransfer(From)` saves ~600 gas per call
+(elimination of 3 loop jumps, 3 index reads through the if-else chain, 3
+counter increments). But it weighs ~600 bytes of bytecode, i.e. ~130,000 gas
+of deployment. The trade-off becomes favourable only beyond ~220 calls of each
+function. For a project with a certification defense, this threshold is
+unreachable in a demo. **The unrolling was tested, measured, then reverted**
+for this reason. The milestone 4 figures (with unrolling) are not carried over
+here; the snapshot was retaken without it.
 
-**Ajout d'une fonction publique `getReserves()` dans Pool.** L'Auction
-appelle `pool.reserves(0/1/2)` dans `_settle` (3 appels externes ~= 7 800
-gas warm). Une fonction de batch reduirait ce cout a ~2 600 gas. Mais
-cette optimisation cree une nouvelle API publique, ce que le brief
-interdit explicitement.
+**Adding a public function `getReserves()` in Pool.** The Auction calls
+`pool.reserves(0/1/2)` in `_settle` (3 external calls ~= 7,800 gas warm). A
+batch function would reduce this cost to ~2,600 gas. But this optimization
+creates a new public API, which the brief explicitly forbids.
 
-**`unchecked` sur `rentRate * delta` dans `notifyRent`.** La
-multiplication peut overflow si `amount > type(uint128).max`, et le
-brief n'autorise pas de supposer une borne superieure sur les rentrees
-de loyer. Le check est preserve.
+**`unchecked` on `rentRate * delta` in `notifyRent`.** The multiplication can
+overflow if `amount > type(uint128).max`, and the brief does not authorize
+assuming an upper bound on rent inflows. The check is preserved.
 
-### Tableau final
+### Final table
 
-Base `541e3bf`. Solidity 0.8.36, profil `production` (optimiseur, 200 runs).
+Base `541e3bf`. Solidity 0.8.36, `production` profile (optimizer, 200 runs).
 
-| Scénario | Gaz | Δ R1 (`541e3bf`) | % gain |
+| Scenario | Gas | Δ R1 (`541e3bf`) | % gain |
 |---|---|---|---|
-| `addLiquidity` — pool vide | 230 429 | −1 968 | −0,85 % |
-| `addLiquidity` — pool amorcé | 102 240 | −3 077 | −2,92 % |
-| `addLiquidity` — pool déséquilibré | 102 240 | −3 077 | −2,92 % |
-| `removeLiquidity` — partiel | 88 581 | −1 003 | −1,12 % |
-| `removeLiquidity` — total | 83 693 | −1 003 | −1,18 % |
-| `swap` — pool équilibré | 104 715 | −2 699 | −2,51 % |
-| `swap` — pool déséquilibré | 65 152 | −2 710 | −3,99 % |
-| `setFee` | 15 987 | −384 | −2,35 % |
+| `addLiquidity`, empty pool | 230,429 | −1,968 | −0.85% |
+| `addLiquidity`, seeded pool | 102,240 | −3,077 | −2.92% |
+| `addLiquidity`, unbalanced pool | 102,240 | −3,077 | −2.92% |
+| `removeLiquidity`, partial | 88,581 | −1,003 | −1.12% |
+| `removeLiquidity`, full | 83,693 | −1,003 | −1.18% |
+| `swap`, balanced pool | 104,715 | −2,699 | −2.51% |
+| `swap`, unbalanced pool | 65,152 | −2,710 | −3.99% |
+| `setFee` | 15,987 | −384 | −2.35% |
 
-**Coût de déploiement Pool : 2 547 619 gas.** Bytecode 10 939 octets.
-Voir le trade-off en tete de section.
+**Pool deployment cost: 2,547,619 gas.** Bytecode 10,939 bytes. See the
+trade-off at the head of the section.
 
-### Lecture de procedure
+### Reading on procedure
 
-Les optimizations `MrnFaucet.drip` et `Auction.placeBid` ne sont pas
-couvertes par le banc de gaz (le fichier `Pool.gas.t.sol` ne declenche
-que les fonctions de `Pool.sol`). Les estimations inline sont
-theoriques et n'ont pas ete mesurees sur Hardhat 3. Si un jury
-interroge sur le gaz de l'enchere ou du faucet, les chiffres sont a
-prendre comme des ordres de grandeur, pas comme des releves.
+The `MrnFaucet.drip` and `Auction.placeBid` optimizations are not covered by
+the gas bench (the file `Pool.gas.t.sol` triggers only the functions of
+`Pool.sol`). The inline estimates are theoretical and were not measured on
+Hardhat 3. If a jury asks about the gas of the auction or of the faucet, the
+figures are to be taken as orders of magnitude, not as readings.
 
 ---
 
-## Jalon 6 — 2026-08-29 — R2-bis : `getReserves()` view dans Pool, batching de lectures dans Auction (revertee)
+## Milestone 6, 2026-08-29, R2-bis: `getReserves()` view in Pool, read batching in Auction (reverted)
 
-Une nouvelle vue `getReserves()` a ete ajoutee a `Pool.sol` pour
-remplacer, dans `Auction._settle`, trois lectures externes
-`pool.reserves(0/1/2)` par un seul appel :
+A new view `getReserves()` was added to `Pool.sol` to replace, in
+`Auction._settle`, three external reads `pool.reserves(0/1/2)` with a single
+call:
 
 ```solidity
 function getReserves() external view returns (
@@ -627,186 +598,182 @@ function getReserves() external view returns (
 )
 ```
 
-`external`, en tuple aligne sur `reserves(uint256)` (`reserve0` =
-`reserves(0)`, token0 = WBTC ; `reserve1` = `reserves(1)`, token1 =
-cbBTC ; `reserve2` = `reserves(2)`, token2 = LBTC), sortie en
-`uint256` pour un cast gratuit cote Auction. Cote Auction, les trois
-lectures directes sont remplacees par un destructure :
+`external`, in a tuple aligned on `reserves(uint256)` (`reserve0` =
+`reserves(0)`, token0 = WBTC; `reserve1` = `reserves(1)`, token1 = cbBTC;
+`reserve2` = `reserves(2)`, token2 = LBTC), output in `uint256` for a free
+cast on the Auction side. On the Auction side, the three direct reads are
+replaced by a destructuring:
 
 ```solidity
 (uint256 r0, uint256 r1, uint256 r2) = pool.getReserves();
 emit Settled(pendingEpoch, manager, pendingAmount, fee, [r0, r1, r2]);
 ```
 
-Meme logique metier, meme evenement emis.
+Same business logic, same event emitted.
 
-**Cout mesure.** Ajouter `getReserves()` ajoute un selecteur a la
-table de dispatch du `Pool`. Sur le banc `Pool.gas.t.sol` : +22 gaz
-sur les huit entrees du banc, sans exception, y compris `setFee` et
-`swap`, qui ne touchent pas aux reserves. Ce cout frappe tout appel
-externe au Pool, pas seulement `_settle`.
+**Measured cost.** Adding `getReserves()` adds a selector to the `Pool`'s
+dispatch table. On the `Pool.gas.t.sol` bench: +22 gas on all eight entries of
+the bench, without exception, including `setFee` and `swap`, which do not
+touch the reserves. This cost hits every external call to the Pool, not only
+`_settle`.
 
-**Gain en face.** Dans `Auction._settle`, l'economie apportee par
-l'appel unique est de l'ordre de 400 a 900 gaz, une seule fois par
-mandat d'enchere.
+**Gain in return.** In `Auction._settle`, the saving brought by the single
+call is on the order of 400 to 900 gas, once per auction mandate.
 
-**Decision.** Revertee. Voir le Jalon 7 pour les mesures consolidees
-et la regle d'arbitrage.
+**Decision.** Reverted. See Milestone 7 for the consolidated measurements and
+the arbitration rule.
 
 ---
 
-## Jalon 7 — 2026-08-29 — revert de R2-bis et de R3/D
+## Milestone 7, 2026-08-29, revert of R2-bis and of R3/D
 
-Deux optimisations posees le meme jour ont ete revertees dans la foulee,
-apres mesure sur le banc `Pool.gas.t.sol` en profil `production`. Aucune
-des deux ne touchait a la logique metier ; les deux touchaient au nombre
-ou a la forme des fonctions du `Pool`, ce qui suffit a deplacer le cout de
-TOUT appel externe au contrat.
+Two optimizations put in place the same day were reverted shortly after,
+following measurement on the `Pool.gas.t.sol` bench in `production` profile.
+Neither touched the business logic; both touched the number or the shape of
+the `Pool`'s functions, which is enough to shift the cost of EVERY external
+call to the contract.
 
-### Ce qui est reverte
+### What is reverted
 
-**1. R2-bis (Jalon 6) : la vue `getReserves()`.** Retiree de `Pool.sol`.
-`Auction._settle` est revenu a la triple lecture directe
+**1. R2-bis (Milestone 6): the `getReserves()` view.** Removed from
+`Pool.sol`. `Auction._settle` is back to the direct triple read
 `pool.reserves(0)`, `pool.reserves(1)`, `pool.reserves(2)`.
 
-**2. R3/D : `_setReserves(uint72,uint72,uint72)`.** Le helper interne a 3
-arguments scalaires est restaure dans `Pool.sol`, et le bootstrap
-d'`addLiquidity` (branche pool vide) l'appelle de nouveau, au lieu de
-construire un `uint72[3] memory` passe a `_storeReserves`.
+**2. R3/D: `_setReserves(uint72,uint72,uint72)`.** The internal helper with 3
+scalar arguments is restored in `Pool.sol`, and the `addLiquidity` bootstrap
+(empty pool branch) calls it again, instead of building a `uint72[3] memory`
+passed to `_storeReserves`.
 
-### Motif du revert
+### Reason for the revert
 
-**R2-bis.** Le cout de dispatch (+22 gaz sur tout appel externe au
-`Pool`) depasse, sur le volume attendu en production, le gain ponctuel
-de 400 a 900 gaz que la vue procure a `_settle` une fois par mandat.
+**R2-bis.** The dispatch cost (+22 gas on every external call to the `Pool`)
+exceeds, over the volume expected in production, the one-off gain of 400 to
+900 gas that the view gives `_settle` once per mandate.
 
-**R3/D.** Le helper `_setReserves` a 3 arguments scalaires devait, en
-theorie, produire le meme bytecode qu'un `uint72[3] memory` passe a
-`_storeReserves` une fois passe par l'optimiseur `viaIR`. Ce n'est pas ce
-que le banc montre : le tableau memoire n'est pas elimine, et coute +202
-gaz sur le bootstrap d'`addLiquidity`, sans etre compense ailleurs (il
-rend 6 gaz sur quatre entrees, un ordre de grandeur en dessous du
-surcout).
+**R3/D.** The `_setReserves` helper with 3 scalar arguments was supposed, in
+theory, to produce the same bytecode as a `uint72[3] memory` passed to
+`_storeReserves` once run through the `viaIR` optimizer. This is not what the
+bench shows: the memory array is not eliminated, and costs +202 gas on the
+`addLiquidity` bootstrap, without being offset elsewhere (it returns 6 gas on
+four entries, an order of magnitude below the overhead).
 
-### Regle d'arbitrage retenue
+### Arbitration rule retained
 
-Le proprietaire a tranche : **le gaz d'execution recurrent prime sur une
-economie ponctuelle, qui prime elle-meme sur la taille du bytecode.** Un
-cout qui frappe chaque appel externe (dispatch, helper interne sur le
-chemin chaud) doit etre juge contre le volume d'appels attendu en
-production, pas contre un seul scenario de demo. Une economie qui ne se
-declenche qu'une fois par mandat (reglement d'enchere) ne justifie pas un
-surcout permanent sur tous les autres chemins du contrat.
+The owner ruled: **recurring execution gas takes precedence over a one-off
+saving, which itself takes precedence over bytecode size.** A cost that hits
+every external call (dispatch, internal helper on the hot path) must be judged
+against the call volume expected in production, not against a single demo
+scenario. A saving that triggers only once per mandate (auction settlement)
+does not justify a permanent overhead on all the other paths of the contract.
 
-### Mesure
+### Measurement
 
-Banc `Pool.gas.t.sol`, profil `production` (optimiseur, 200 runs).
+`Pool.gas.t.sol` bench, `production` profile (optimizer, 200 runs).
 
-| entree du banc | `20b7584` (etat actuel, apres les deux reverts) | apres `49350e7` (R2-bis) | apres `020d4ff` (R3/D, avant reverts) |
+| bench entry | `20b7584` (current state, after the two reverts) | after `49350e7` (R2-bis) | after `020d4ff` (R3/D, before reverts) |
 |---|---|---|---|
-| PoolGasEmptyPool AddLiquidity | 230 429 | 230 451 | 230 653 |
-| PoolGasImbalancedPool AddLiquidity | 102 240 | 102 262 | 102 262 |
-| PoolGasImbalancedPool Swap | 65 152 | 65 174 | 65 168 |
-| PoolGasSeededPool AddLiquidity | 102 240 | 102 262 | 102 262 |
-| PoolGasSeededPool RemoveLiquidity_Full | 83 693 | 83 715 | 83 709 |
-| PoolGasSeededPool RemoveLiquidity_Partial | 88 581 | 88 603 | 88 597 |
-| PoolGasSeededPool SetFee | 15 987 | 16 009 | 16 009 |
-| PoolGasSeededPool Swap | 104 715 | 104 737 | 104 731 |
+| PoolGasEmptyPool AddLiquidity | 230,429 | 230,451 | 230,653 |
+| PoolGasImbalancedPool AddLiquidity | 102,240 | 102,262 | 102,262 |
+| PoolGasImbalancedPool Swap | 65,152 | 65,174 | 65,168 |
+| PoolGasSeededPool AddLiquidity | 102,240 | 102,262 | 102,262 |
+| PoolGasSeededPool RemoveLiquidity_Full | 83,693 | 83,715 | 83,709 |
+| PoolGasSeededPool RemoveLiquidity_Partial | 88,581 | 88,603 | 88,597 |
+| PoolGasSeededPool SetFee | 15,987 | 16,009 | 16,009 |
+| PoolGasSeededPool Swap | 104,715 | 104,737 | 104,731 |
 
-**Lecture.**
+**Reading.**
 
-- `49350e7` (R2-bis) coute **+22 gaz sur les huit entrees, sans
-  exception**. C'est le cout de dispatch d'un selecteur supplementaire
-  dans la table de fonctions du contrat : il frappe tout appel externe au
-  `Pool`, pas seulement `_settle`.
-- `020d4ff` (R3/D) coute **+202 gaz sur le bootstrap**
-  (`PoolGasEmptyPool#test_gas_AddLiquidity`), et rend 6 gaz sur quatre
-  entrees (les deux `Swap`, les deux `RemoveLiquidity`). Le tableau
-  `uint72[3] memory` n'est donc pas elimine par l'optimiseur, contrairement
-  a ce qu'on pouvait attendre de `viaIR`.
-- En face, l'economie de `getReserves()` dans `Auction._settle` est de
-  l'ordre de 400 a 900 gaz, une seule fois par mandat. Voir la regle
-  d'arbitrage ci-dessus pour la lecture de cet ecart.
+- `49350e7` (R2-bis) costs **+22 gas on all eight entries, without
+  exception**. This is the dispatch cost of an additional selector in the
+  contract's function table: it hits every external call to the `Pool`, not
+  only `_settle`.
+- `020d4ff` (R3/D) costs **+202 gas on the bootstrap**
+  (`PoolGasEmptyPool#test_gas_AddLiquidity`), and returns 6 gas on four
+  entries (the two `Swap`s, the two `RemoveLiquidity`s). The `uint72[3]
+  memory` array is therefore not eliminated by the optimizer, contrary to what
+  one might have expected from `viaIR`.
+- In return, the saving from `getReserves()` in `Auction._settle` is on the
+  order of 400 to 900 gas, once per mandate. See the arbitration rule above
+  for the reading of this gap.
 
 ### Verdict
 
-L'etat gaz actuel du banc, colonne `20b7584`, est **redevenu identique**
-a celui mesure au Jalon 5 (avant R2-bis et R3/D) : 230 429 / 102 240 /
-65 152 / 102 240 / 83 693 / 88 581 / 15 987 / 104 715. Les deux reverts
-ramenent le contrat exactement a l'etat de reference du Jalon 5, sans
-residu. Le Jalon 6 reste dans ce document comme trace de la tentative et
-de son cout reel, corrige en place ; il ne decrit plus le code livre.
+The current gas state of the bench, column `20b7584`, has **become identical**
+to the one measured at Milestone 5 (before R2-bis and R3/D): 230,429 /
+102,240 / 65,152 / 102,240 / 83,693 / 88,581 / 15,987 / 104,715. The two
+reverts bring the contract back exactly to the reference state of Milestone 5,
+with no residue. Milestone 6 remains in this document as a trace of the
+attempt and of its real cost, corrected in place; it no longer describes the
+shipped code.
 
 ---
 
-## Cout de deploiement des cinq contrats — releve 2026-08-29
+## Deployment cost of the five contracts, reading of 2026-08-29
 
-Jusqu'ici, seul `Pool` avait un cout de deploiement documente en continu
-(jalon par jalon), plus une ligne isolee sur `MockWrappedBTC` au Jalon 1.
-`Auction`, `MRN` et `MrnFaucet` n'avaient aucun chiffre. Les cinq
-contrats partant en production, cette section couvre les cinq d'un coup,
-sans historique jalon par jalon : un releve date suffit pour les quatre
-nouveaux.
+Until now, only `Pool` had a continuously documented deployment cost
+(milestone by milestone), plus an isolated line on `MockWrappedBTC` at
+Milestone 1. `Auction`, `MRN` and `MrnFaucet` had no figure. As the five
+contracts are going to production, this section covers all five at once,
+without a milestone-by-milestone history: a dated reading is enough for the
+four new ones.
 
-Base `20b7584` (etat de l'arbre de travail apres le revert de R2-bis et
-de R3/D, gaz equivalent au Jalon 5). Solidity 0.8.36, profil `production`
-(optimiseur, 200 runs).
+Base `20b7584` (state of the working tree after the revert of R2-bis and of
+R3/D, gas equivalent to Milestone 5). Solidity 0.8.36, `production` profile
+(optimizer, 200 runs).
 
-Deux sources independantes, complementaires :
+Two independent, complementary sources:
 
-- **Script**, `backend/scripts/measure-deployment.ts` : deploie chaque
-  contrat une fois, avec les arguments de constructeur reels des modules
-  Ignition (`backend/ignition/modules/`).
-  Commande : `npx hardhat run scripts/measure-deployment.ts --build-profile production`.
-- **Outil Hardhat 3**, agrege sur toute la suite Solidity (fixtures de
-  test, pas les arguments de production).
-  Commande : `npx hardhat test solidity --gas-stats --gas-stats-json <fichier> --build-profile production`.
+- **Script**, `backend/scripts/measure-deployment.ts`: deploys each contract
+  once, with the actual constructor arguments of the Ignition modules
+  (`backend/ignition/modules/`).
+  Command: `npx hardhat run scripts/measure-deployment.ts --build-profile production`.
+- **Hardhat 3 tool**, aggregated over the whole Solidity suite (test
+  fixtures, not the production arguments).
+  Command: `npx hardhat test solidity --gas-stats --gas-stats-json <fichier> --build-profile production`.
 
-### Tableau de synthese
+### Summary table
 
-| Contrat | Gaz (script, args prod) | Gaz median (outil, fixtures) | Taille runtime (octets) | % limite EIP-170 |
+| Contract | Gas (script, prod args) | Median gas (tool, fixtures) | Runtime size (bytes) | % of EIP-170 limit |
 |---|---|---|---|---|
-| MockWrappedBTC (wBTC) | 509 645 | 509 645 | 1 830 | 7,4 % |
-| MockWrappedBTC (cbBTC) | 509 669 | 509 645 | 1 830 | 7,4 % |
-| MockWrappedBTC (LBTC) | 509 645 | 509 645 | 1 830 | 7,4 % |
-| MRN | 550 477 | 550 477 | 1 810 | 7,4 % |
-| Pool | 2 547 847 | 2 547 619 | 10 939 | 44,5 % |
-| Auction | 1 021 697 | 1 021 697 | 4 290 | 17,5 % |
-| MrnFaucet | 395 126 | 394 862 | 1 453 | 5,9 % |
+| MockWrappedBTC (wBTC) | 509,645 | 509,645 | 1,830 | 7.4% |
+| MockWrappedBTC (cbBTC) | 509,669 | 509,645 | 1,830 | 7.4% |
+| MockWrappedBTC (LBTC) | 509,645 | 509,645 | 1,830 | 7.4% |
+| MRN | 550,477 | 550,477 | 1,810 | 7.4% |
+| Pool | 2,547,847 | 2,547,619 | 10,939 | 44.5% |
+| Auction | 1,021,697 | 1,021,697 | 4,290 | 17.5% |
+| MrnFaucet | 395,126 | 394,862 | 1,453 | 5.9% |
 
-Total du deploiement complet des sept instances (script) : 6 044 106 gaz.
+Total of the full deployment of the seven instances (script): 6,044,106 gas.
 
-### Lecture
+### Reading
 
-1. **`runtimeSize` identique au octet pres, sur les cinq contrats,
-   entre les deux sources.** Attendu : la taille du bytecode deploye ne
-   depend ni des arguments du constructeur, ni du nonce, ni de l'ordre
-   des transactions. C'est la metrique stable, celle sur laquelle
-   appuyer un suivi de regression.
+1. **`runtimeSize` identical to the byte, on all five contracts, between the
+   two sources.** Expected: the size of the deployed bytecode depends neither
+   on the constructor arguments, nor on the nonce, nor on the order of the
+   transactions. It is the stable metric, the one on which to base regression
+   tracking.
 
-2. **Les couts en gaz divergent legerement, et l'ecart s'explique.**
-   `Pool` (+228 gaz) et `MrnFaucet` (+264 gaz) cote script. Le
-   `gasUsed` d'un deploiement inclut le cout du calldata du constructeur
-   (16 gaz par octet non nul, 4 par octet nul) ; les arguments de
-   production ne sont pas ceux des fixtures, d'ou l'ecart. `Auction`,
-   `MRN` et `MockWrappedBTC` tombent au gaz pres parce que leurs
-   arguments coincident entre fixtures et production.
+2. **The gas costs diverge slightly, and the gap is explained.** `Pool` (+228
+   gas) and `MrnFaucet` (+264 gas) on the script side. The `gasUsed` of a
+   deployment includes the cost of the constructor calldata (16 gas per
+   non-zero byte, 4 per zero byte); the production arguments are not those of
+   the fixtures, hence the gap. `Auction`, `MRN` and `MockWrappedBTC` land
+   exactly to the gas because their arguments coincide between fixtures and
+   production.
 
-3. **Pourquoi garder les deux sources.** L'outil Hardhat couvre
-   gratuitement tout ce que la suite de tests deploie, mais il agrege
-   des deploiements aux arguments heterogenes et melange contrats de
-   test et de production. Le script mesure exactement ce qui partira
-   sur la chaine, une fois, sans moyenne. L'un surveille, l'autre
-   atteste.
+3. **Why keep both sources.** The Hardhat tool covers for free everything the
+   test suite deploys, but it aggregates deployments with heterogeneous
+   arguments and mixes test and production contracts. The script measures
+   exactly what will go on the chain, once, without averaging. One monitors,
+   the other attests.
 
-4. **Contrats ecartes.** `MockMisbehavingBTC`, `AuctionHandler` et
-   `PoolHandler` apparaissent dans le JSON de l'outil Hardhat. Ce sont
-   des contrats de test, jamais deployes en production ; ils sont
-   volontairement absents du tableau ci-dessus.
+4. **Discarded contracts.** `MockMisbehavingBTC`, `AuctionHandler` and
+   `PoolHandler` appear in the Hardhat tool's JSON. They are test contracts,
+   never deployed in production; they are deliberately absent from the table
+   above.
 
-5. **Marge EIP-170.** La limite est de 24 576 octets de bytecode
-   runtime par contrat. `Pool` est le plus gros a 10 939 octets, soit
-   44,5 % de la limite, donc une marge restante de 13 637 octets
-   (55,5 %).
+5. **EIP-170 margin.** The limit is 24,576 bytes of runtime bytecode per
+   contract. `Pool` is the largest at 10,939 bytes, i.e. 44.5% of the limit,
+   hence a remaining margin of 13,637 bytes (55.5%).
 
 

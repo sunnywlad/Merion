@@ -15,14 +15,14 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
   MockWrappedBTC public lbtc;
   Pool public pool;
 
-  // Plancher economique impose au handler (pas au contrat) : une unite de
-  // BTC par jambe. En dessous, la troncature entiere des divisions de
-  // Pool.sol (addLiquidity, removeLiquidity, aucune des deux gardee par les
-  // bandes) pese autant que les reserves elles-memes et peut deriver les
-  // ratios sans qu'aucun require ne s'y oppose (voir le commentaire de
-  // invariant_bandsAlwaysRespected plus bas). Border addLiquidityWrapper,
-  // removeLiquidityWrapper et addThenRemoveRoundTrip a ce seuil confine le
-  // fuzz aux pools de taille economiquement reelle, ou l'invariant tient.
+  // Economic floor imposed on the handler (not on the contract): one unit of
+  // BTC per leg. Below it, the integer truncation of the divisions in
+  // Pool.sol (addLiquidity, removeLiquidity, neither guarded by the
+  // bands) weighs as much as the reserves themselves and can drift the
+  // ratios with no require to oppose it (see the comment on
+  // invariant_bandsAlwaysRespected below). Bounding addLiquidityWrapper,
+  // removeLiquidityWrapper and addThenRemoveRoundTrip at this threshold confines
+  // the fuzz to economically real pool sizes, where the invariant holds.
   uint256 constant MIN_ECONOMIC_RESERVE = 1e8;
 
   function _min3(uint256 a, uint256 b, uint256 c) internal pure returns (uint256 m) {
@@ -30,34 +30,34 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
     m = m < c ? m : c;
   }
 
-  // G2 en fuzz : traduit ici plutot qu'en un invariant_ separe, parce que la
-  // propriete porte sur un DELTA (avant/apres un addLiquidity precis), et
-  // qu'un invariant_ ne voit que l'etat courant entre deux appels du handler,
-  // jamais la transition d'un appel en particulier. Un seul echec suffit a
-  // faire tomber ce drapeau a false pour le reste du run ; PoolInvariantTest
-  // l'expose via invariant_addLiquidityDeliversAllThreeLegs.
+  // G2 in fuzz: translated here rather than into a separate invariant_, because
+  // the property is about a DELTA (before/after one specific addLiquidity), and
+  // an invariant_ only sees the current state between two handler calls,
+  // never the transition of one particular call. A single failure is enough to
+  // flip this flag to false for the rest of the run; PoolInvariantTest
+  // exposes it via invariant_addLiquidityDeliversAllThreeLegs.
   bool public allAddLiquidityLegsGrew = true;
 
-  // Chemin gestionnaire (defaut 4) : nombre de swaps qui ont reellement mute
-  // les reserves (swapsExecuted) et, parmi eux, ceux tournes alors qu'un
-  // manager etait nomme pour l'epoch courante (swapsUnderManager).
+  // Manager path (finding 4): number of swaps that really mutated the
+  // reserves (swapsExecuted) and, among them, those run while a
+  // manager was named for the current epoch (swapsUnderManager).
   //
-  // Les deux compteurs avancent TOUJOURS ensemble, et ce n'est pas un
-  // artefact de fixture : ce handler n'a pas de warpWrapper, donc rien
-  // n'avance block.timestamp pendant la campagne. Le warp unique de setUp
-  // fige l'horloge dans l'epoch 1 pour tout le run ; manager() y rend
-  // MANAGER a chaque appel, si bien que CHAQUE swap execute l'est sous
-  // manager. invariant_managerPathWasExercised exige cette egalite exacte :
-  // elle ne se briserait que si un futur remaniement (warpWrapper ajoute,
-  // fixture qui re-vide le chemin gestionnaire) faisait deriver l'horloge.
+  // Both counters ALWAYS advance together, and this is not a fixture
+  // artefact: this handler has no warpWrapper, so nothing advances
+  // block.timestamp during the campaign. The single warp of setUp pins
+  // the clock in epoch 1 for the whole run; manager() returns
+  // MANAGER on every call, so EVERY executed swap runs under a
+  // manager. invariant_managerPathWasExercised requires this exact equality:
+  // it would only break if a future refactor (warpWrapper added, a
+  // fixture that empties the manager path again) made the clock drift.
   uint256 public swapsExecuted;
   uint256 public swapsUnderManager;
 
-  // Nombre total d'appels de wrapper recus par ce handler, incremente en
-  // TETE de chacun des quatre (avant tout bound, tout revert eventuel).
-  // Sert la garde de vacuite invariant_campaignDidSomething : un run qui
-  // n'incremente presque rien est un run ou le handler revert-bloque des
-  // le premier appel, et ne teste plus aucun invariant.
+  // Total number of wrapper calls received by this handler, incremented at
+  // the HEAD of each of the four (before any bound, any possible revert).
+  // Feeds the emptiness guard invariant_campaignDidSomething: a run that
+  // increments almost nothing is a run where the handler is revert-blocked
+  // from the first call, and no longer tests any invariant.
   uint256 public totalCalls;
 
   constructor(MockWrappedBTC _wbtc, MockWrappedBTC _cbbtc, MockWrappedBTC _lbtc, Pool _pool) {
@@ -87,13 +87,13 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
     }
   }
 
-  // Somme des deux registres de frais pour une jambe : part protocole
-  // (globale) + part du mandat `_mgr` (nulle si aucun manager). swap()
-  // deplace protocolCut et managerCut hors de `reserves` vers ces
-  // registres, mais l'argent reste en SOLDE du pool : la conservation
-  // stricte de swapWrapper doit donc porter sur reserves + ces registres,
-  // pas sur reserves seules (addLiquidity / removeLiquidity, eux, ne
-  // touchent aucun registre de frais et gardent la forme simple).
+  // Sum of the two fee registries for a leg: protocol share
+  // (global) + share of the `_mgr` mandate (zero if no manager). swap()
+  // moves protocolCut and managerCut out of `reserves` into these
+  // registries, but the money stays in the pool BALANCE: the strict
+  // conservation of swapWrapper must therefore cover reserves + these registries,
+  // not reserves alone (addLiquidity / removeLiquidity, for their part,
+  // touch no fee registry and keep the simple form).
   function feeRegistrySnapshot(address _mgr) internal view returns (uint256[3] memory owed) {
     for (uint256 i; i < 3; i++) {
       owed[i] = pool.protocolFeesOwed(i) + (_mgr == address(0) ? 0 : pool.feesOwed(_mgr, i));
@@ -104,15 +104,15 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
     totalCalls++;
     uint256 anchorIndex = bound(_anchorIndex, 0, 2);
     uint256 supply = pool.totalSupply();
-    // Sur pool non amorce, addLiquidity depose _amount a EGALITE sur les
-    // trois jambes (Pool.sol:93) : les reserves resultantes valent
-    // exactement _amount, pour tout le reste du run tant que rien ne les
-    // rogne. La borne historique (334, premiere valeur qui rend
-    // mintedShares > 0) est largement sous MIN_ECONOMIC_RESERVE (1e8) :
-    // amorcer a 334 cree un pool de poussiere des le premier appel, avant
-    // meme le premier retrait. Sur pool deja amorce, le depot est
-    // proportionnel (Pool.sol:107-112) et ne fait QUE grossir chaque jambe :
-    // la borne historique y reste sans danger.
+    // On an unseeded pool, addLiquidity deposits _amount at EQUALITY on the
+    // three legs (Pool.sol:93): the resulting reserves are exactly
+    // _amount, for the rest of the run as long as nothing trims them.
+    // The historical bound (334, first value giving
+    // mintedShares > 0) is far below MIN_ECONOMIC_RESERVE (1e8):
+    // seeding at 334 creates a dust pool from the first call, before
+    // even the first withdrawal. On an already seeded pool, the deposit is
+    // proportional (Pool.sol:107-112) and ONLY grows each leg:
+    // the historical bound stays harmless there.
     uint256 amount = supply == 0
       ? bound(_amount, MIN_ECONOMIC_RESERVE, 21_000_000e8)
       : bound(_amount, 334, 21_000_000e8);
@@ -137,67 +137,67 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
   }
 
   function expectedSwapAmountOut(uint256 indexIn, uint256 amount, uint256 indexOut) internal view returns (uint256) {
-    // I.2 — voir Pool.swap.t.sol : le swap utilise effectiveFeeNum, et la
-    // formule d'amountAfterFee est amount - amount * effective / FEE_DEN.
+    // I.2, see Pool.swap.t.sol: the swap uses effectiveFeeNum, and the
+    // amountAfterFee formula is amount - amount * effective / FEE_DEN.
     uint256 effective = pool.effectiveFeeNum(indexIn, indexOut);
     uint256 amountAfterFee = amount - amount * effective / pool.FEE_DEN();
     return amountAfterFee * pool.reserves(indexOut) / (amountAfterFee + pool.reserves(indexIn));
   }
 
-  // Le fuzzer choisit `amount` sans connaitre les bandes (floor = 13 %,
-  // ceiling = 53 %, Pool.sol:20-21 et 388-389) : une bonne partie des tirages
-  // pousse legitimement une jambe hors bande, et sans ce try/catch un seul de
-  // ces swaps ferait echouer tout le run, invariants compris. Le catch n'avale
-  // QUE FloorTouched et CeilingTouched ; tout autre revert (panic,
-  // ReserveOverflow, BadSlippage, ZeroOutput...) est rebubble tel quel.
+  // The fuzzer picks `amount` without knowing the bands (floor = 13 %,
+  // ceiling = 53 %, Pool.sol:20-21 and 388-389): a good share of the draws
+  // legitimately pushes a leg out of band, and without this try/catch a single one
+  // of these swaps would fail the whole run, invariants included. The catch swallows
+  // ONLY FloorTouched and CeilingTouched; any other revert (panic,
+  // ReserveOverflow, BadSlippage, ZeroOutput...) is rebubbled as is.
   //
-  // Ce que cette liste etroite N'ACHETE PAS sous failOnRevert = false : elle
-  // ne protege pas d'un "test vide". Sous ce mode le runner discarde de la
-  // meme facon un revert avale par le catch ET un revert rebubble en
-  // assembleur : dans les deux cas l'appel de wrapper est jete et la campagne
-  // continue. La liste etroite ne DISTINGUE donc pas, en campagne, un vrai bug
-  // (panic, overflow) d'une bande touchee legitimement — les deux finissent
-  // discardes. Elle reste correcte par principe et deviendra discriminante si
-  // l'on flippe `failOnRevert = true` (dette, cf. bloc de deviation en tete de
-  // PoolInvariantTest), ou un revert non liste ferait alors echouer le run.
-  // En l'etat, la garantie "swap() respecte les bandes" est portee par
-  // invariant_bandsAlwaysRespected (evalue apres chaque appel, mord quelle que
-  // soit la config) et par les tests deterministes, pas par ce catch.
+  // What this narrow list does NOT BUY under failOnRevert = false: it
+  // does not protect against an "empty test". In this mode the runner discards in the
+  // same way a revert swallowed by the catch AND a revert rebubbled in
+  // assembly: in both cases the wrapper call is thrown away and the campaign
+  // continues. The narrow list therefore does not DISTINGUISH, in a campaign, a real bug
+  // (panic, overflow) from a legitimately touched band: both end up
+  // discarded. It stays correct in principle and will become discriminating if
+  // one flips `failOnRevert = true` (debt, see the deviation block at the top of
+  // PoolInvariantTest), where an unlisted revert would then fail the run.
+  // As things stand, the guarantee "swap() respects the bands" is carried by
+  // invariant_bandsAlwaysRespected (evaluated after each call, bites whatever
+  // the config) and by the deterministic tests, not by this catch.
   //
-  // Domaine de `amount` : sur pool amorce (reserve d'entree non nulle), borne
-  // dans [2000, reserves(indexIn)]. Avant le retune c'etait [1, 21_000_000e8] :
-  // sur des reserves de ~1e8 a ~1e11 cette plage de 2,1e15 encadrait le tirage
-  // entre deux zones mortes (bas : ZeroOutput ; haut : la quasi-totalite de la
-  // plage pousse hors bande, `catch` -> retour 0), et la plupart des swaps
-  // fuzzes ne s'executaient PAS. Le retune ramene la borne haute a la reserve
-  // d'entree : les tirages y font desormais exercer le vrai chemin de swap()
-  // (calcul du frais partage, ecriture des reserves, boucle de garde de bande)
-  // au lieu de rebondir sur des montants absurdes.
-  //   - borne basse 2000 : ecarte la troncature a zero d'amountAfterFee ;
-  //   - borne haute = reserve d'entree : sur un pool a peu pres equilibre,
-  //     entrer `a` sur une jambe la pousse a un ratio
-  //     (1 + x)^2 / (x^2 + 3x + 3) avec x = a / reserve ; ce ratio franchit le
-  //     plafond 53 % vers x ~= 0,77. Les tirages sous ce seuil executent
-  //     jusqu'au bout, ceux au-dela (ou moins des que le pool penche deja cote
-  //     jambe entrante) heurtent CeilingTouched et prennent le
-  //     `catch Floor/CeilingTouched`. Les deux regimes coexistent, ce qui
-  //     empeche invariant_bandsAlwaysRespected d'etre trivialement satisfait
-  //     sur le chemin swap().
-  // `reserves(indexIn) / 2` (x max = 0,5, ratio plafond 47,4 %) a ete essaye
-  // et ecarte : sur un pool que la campagne garde proche de l'equilibre il ne
-  // fait jamais toucher la bande, le `catch` n'est jamais pris et I3 n'est
-  // plus eprouve sur swap() en campagne. `/ 4` a fortiori.
+  // Domain of `amount`: on a seeded pool (non-zero input reserve), bounded
+  // in [2000, reserves(indexIn)]. Before the retune it was [1, 21_000_000e8]:
+  // on reserves of ~1e8 to ~1e11 this 2.1e15 range framed the draw
+  // between two dead zones (low: ZeroOutput; high: nearly the whole
+  // range pushes out of band, `catch` -> return 0), and most fuzzed swaps
+  // did NOT execute. The retune brings the upper bound down to the input
+  // reserve: draws there now exercise the real swap() path
+  // (shared fee computation, reserve writes, band guard loop)
+  // instead of bouncing off absurd amounts.
+  //   - lower bound 2000: rules out truncation of amountAfterFee to zero;
+  //   - upper bound = input reserve: on a roughly balanced pool,
+  //     entering `a` on a leg pushes it to a ratio
+  //     (1 + x)^2 / (x^2 + 3x + 3) with x = a / reserve ; this ratio crosses the
+  //     53 % ceiling around x ~= 0.77. Draws under this threshold execute
+  //     to the end, those beyond (or fewer as soon as the pool already leans toward the
+  //     incoming leg) hit CeilingTouched and take the
+  //     `catch Floor/CeilingTouched`. Both regimes coexist, which
+  //     keeps invariant_bandsAlwaysRespected from being trivially satisfied
+  //     on the swap() path.
+  // `reserves(indexIn) / 2` (x max = 0.5, ceiling ratio 47.4 %) was tried
+  // and discarded: on a pool the campaign keeps near equilibrium it
+  // never makes the band get touched, the `catch` is never taken and I3 is no
+  // longer exercised on swap() in campaign. `/ 4` a fortiori.
   //
-  // NB : la couverture n'est PAS garantie au niveau run (le fuzzer EDR n'est
-  // pas contraint d'appeler swapWrapper, et afterInvariant n'assert pas
-  // swapsExecuted > 0 — voir son commentaire et le bloc de residu en tete de
-  // PoolInvariantTest). Le retune garantit la QUALITE des swaps fuzzes, pas
-  // leur frequence ; invariant_bandsAlwaysRespected (mord par appel) + le
-  // deterministe portent la garantie.
+  // NB: coverage is NOT guaranteed at run level (the EDR fuzzer is
+  // not constrained to call swapWrapper, and afterInvariant does not assert
+  // swapsExecuted > 0, see its comment and the residue block at the top of
+  // PoolInvariantTest). The retune guarantees the QUALITY of fuzzed swaps, not
+  // their frequency; invariant_bandsAlwaysRespected (bites per call) + the
+  // deterministic ones carry the guarantee.
   //
-  // Sur pool NON amorce (reserve d'entree nulle, totalSupply() == 0), on garde
-  // le domaine historique : swap() y revert ZeroOutput, rebubble puis
-  // discarde, le run ne fait rien de ce cote — comportement d'avant le retune.
+  // On an UNSEEDED pool (zero input reserve, totalSupply() == 0), we keep
+  // the historical domain: swap() reverts ZeroOutput there, rebubbled then
+  // discarded, the run does nothing on that side, same behaviour as before the retune.
   function swapWrapper(uint256 _indexIn, uint256 _amount, uint256 _indexOut, uint256 _minOut) external returns (uint256 amountOut) {
     totalCalls++;
     uint256 indexIn = boundIndex(_indexIn);
@@ -208,11 +208,11 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
       : bound(_amount, 2000, reserveIn);
     uint256 minOut = bound(_minOut, 0, expectedSwapAmountOut(indexIn, amount, indexOut));
 
-    // uint256() explicite : reserves() rend uint72, et uint72 * uint72
-    // panique (Solidity 0.8, overflow) des que les reserves depassent
-    // ~6,8e10 sats. Sans le cast, swapWrapper revert avant
-    // assertGe(kAfter, kBefore) et le controle local de non-decroissance
-    // de k ne tourne jamais sur les gros etats.
+    // Explicit uint256(): reserves() returns uint72, and uint72 * uint72
+    // panics (Solidity 0.8, overflow) as soon as reserves exceed
+    // ~6.8e10 sats. Without the cast, swapWrapper reverts before
+    // assertGe(kAfter, kBefore) and the local non-decrease check
+    // of k never runs on large states.
     uint256 kBefore = uint256(pool.reserves(indexIn)) * uint256(pool.reserves(indexOut));
     address mgrAtSwap = pool.manager();
     uint256[3] memory owedBefore = feeRegistrySnapshot(mgrAtSwap);
@@ -233,18 +233,18 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
       }
     }
 
-    // Conservation avec frais partages : sur la jambe d'entree, le brut
-    // `_amount` se ventile en trois — le NET qui entre dans `reserves`, la
-    // part protocole et (si un manager est nomme) la part manager. Les deux
-    // parts de frais restent en SOLDE du pool mais quittent `reserves` pour
-    // les registres feesOwed. La conservation exacte est donc, par jambe :
+    // Conservation with shared fees: on the input leg, the gross
+    // `_amount` splits three ways: the NET that enters `reserves`, the
+    // protocol share and (if a manager is named) the manager share. Both
+    // fee shares stay in the pool BALANCE but leave `reserves` for
+    // the feesOwed registries. Exact conservation is therefore, per leg:
     //   Δreserves[i] + ΔfeesOwed_total[i] == Δbalance[i].
-    // Sans le terme de frais (l'ancienne forme, reservee ici a
-    // addLiquidity / removeLiquidity), tout swap dont managerCut > 0 — le
-    // chemin du defaut 4, exerce a chaque appel depuis que setUp nomme un
-    // manager — faisait echouer cette assertion et etait rejete en silence
-    // sous failOnRevert=false. Le terme de frais reactive la validation sur
-    // ce chemin.
+    // Without the fee term (the old form, now reserved here for
+    // addLiquidity / removeLiquidity), any swap with managerCut > 0, the
+    // finding 4 path, exercised on every call since setUp names a
+    // manager, failed this assertion and was silently rejected
+    // under failOnRevert=false. The fee term reactivates validation on
+    // this path.
     (uint256[3] memory reservesAfter, uint256[3] memory balancesAfter) = poolState();
     uint256[3] memory owedAfter = feeRegistrySnapshot(mgrAtSwap);
     for (uint256 i; i < 3; i++) {
@@ -254,10 +254,10 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
       );
     }
 
-    // Ce swap a mute les reserves. `mgrAtSwap` non nul => la garde de bande
-    // de swap() vient de s'appliquer au NET du frais partage
-    // (_amount - protocolCut - managerCut) et non au brut : le chemin du
-    // defaut 4. setUp maintient un manager actif pour toute la duree du run.
+    // This swap mutated the reserves. `mgrAtSwap` non-zero => the band guard
+    // of swap() just applied to the NET of the shared fee
+    // (_amount - protocolCut - managerCut) and not to the gross: the path of
+    // finding 4. setUp keeps a manager active for the whole run.
     swapsExecuted++;
     if (mgrAtSwap != address(0)) {
       swapsUnderManager++;
@@ -271,15 +271,15 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
     totalCalls++;
     uint256 supply = pool.totalSupply();
     uint256 minReserve = _min3(pool.reserves(0), pool.reserves(1), pool.reserves(2));
-    // Le retrait est proportionnel (Pool.sol:124-128, meme fraction
-    // burnedShares/supply sur les trois jambes) : c'est la jambe la plus
-    // maigre qui souffre le plus, en absolu, d'un gros retrait. La borner
-    // suffit a borner les deux autres, toujours >= elle. Cap deduit de
-    // reserve_min * (supply - burnedShares) / supply >= MIN_ECONOMIC_RESERVE :
+    // The withdrawal is proportional (Pool.sol:124-128, same fraction
+    // burnedShares/supply on the three legs): the thinnest leg is the one
+    // that suffers most, in absolute terms, from a large withdrawal. Bounding it
+    // suffices to bound the other two, always >= it. Cap derived from
+    // reserve_min * (supply - burnedShares) / supply >= MIN_ECONOMIC_RESERVE:
     //   burnedShares <= supply * (reserve_min - MIN_ECONOMIC_RESERVE) / reserve_min
-    // Zero si reserve_min est deja sous MIN_ECONOMIC_RESERVE (ce qui couvre
-    // aussi le pool non amorce, reserve_min alors nulle : la division n'est
-    // jamais evaluee, court-circuitee par le ternaire).
+    // Zero if reserve_min is already under MIN_ECONOMIC_RESERVE (which also covers
+    // the unseeded pool, reserve_min then zero: the division is
+    // never evaluated, short-circuited by the ternary).
     uint256 maxBurnable = minReserve <= MIN_ECONOMIC_RESERVE
       ? 0
       : supply * (minReserve - MIN_ECONOMIC_RESERVE) / minReserve;
@@ -297,8 +297,8 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
     totalCalls++;
     uint256 anchorIndex = bound(_anchorIndex, 0, 2);
     uint256 supply = pool.totalSupply();
-    // Meme raisonnement que addLiquidityWrapper ci-dessus sur la borne basse
-    // d'amorcage.
+    // Same reasoning as addLiquidityWrapper above on the lower seeding
+    // bound.
     uint256 amount = supply == 0
       ? bound(_amount, MIN_ECONOMIC_RESERVE, 21_000_000e8)
       : bound(_amount, 334, 21_000_000e8);
@@ -309,13 +309,13 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
 
     uint256 mintedShares = pool.addLiquidity(anchorIndex, amount, 0);
 
-    // Bruler par defaut la TOTALITE de mintedShares (comportement d'origine)
-    // ne laisse en reserve, sur un pool amorce a l'instant, que la fraction
-    // correspondant a MINIMUM_LIQUIDITY (brulee vers l'adresse morte,
-    // Pool.sol:98) : environ MINIMUM_LIQUIDITY / 3, soit ~333 satoshis,
-    // INDEPENDANT du montant depose (amount se simplifie dans le calcul),
-    // toujours tres sous MIN_ECONOMIC_RESERVE. Meme cap que
-    // removeLiquidityWrapper ci-dessus, applique a l'etat qui suit CET add.
+    // Burning ALL of mintedShares by default (original behaviour)
+    // leaves in reserve, on a pool just seeded, only the fraction
+    // matching MINIMUM_LIQUIDITY (burned to the dead address,
+    // Pool.sol:98): about MINIMUM_LIQUIDITY / 3, i.e. ~333 satoshis,
+    // INDEPENDENT of the deposited amount (amount cancels in the computation),
+    // always far below MIN_ECONOMIC_RESERVE. Same cap as
+    // removeLiquidityWrapper above, applied to the state following THIS add.
     uint256 supplyAfterAdd = pool.totalSupply();
     uint256 minReserveAfterAdd = _min3(pool.reserves(0), pool.reserves(1), pool.reserves(2));
     uint256 maxBurnable = minReserveAfterAdd <= MIN_ECONOMIC_RESERVE
@@ -332,57 +332,57 @@ contract PoolHandler is CommonBase, StdUtils, StdAssertions {
   }
 }
 
-// DEVIATION ASSUMEE DE LA FICHE I.6 : ce harnais tourne en
-// `failOnRevert = false`. C'est le defaut du runner d'invariants EDR de
-// Hardhat 3, et aucun `/// forge-config:` n'est pose ici (contrairement a
-// Auction.invariant.t.sol) pour le passer a `true`. La fiche I.6 exige
-// `true` ; on ne le flippe pas, pour trois raisons :
+// ASSUMED DEVIATION FROM SHEET I.6: this harness runs with
+// `failOnRevert = false`. That is the default of the Hardhat 3 EDR invariant
+// runner, and no `/// forge-config:` is set here (unlike
+// Auction.invariant.t.sol) to switch it to `true`. Sheet I.6 requires
+// `true`; we do not flip it, for three reasons:
 //
-//  (a) Les `invariant_` de haut niveau de PoolInvariantTest sont evalues
-//      apres chaque appel du handler et mordent quelle que soit la config.
-//      La mutation de mutation-testing le prouve : neutraliser la garde de
-//      bande de swap() fait tomber invariant_bandsAlwaysRespected, et lui
-//      seul. C'est cette couche qui porte la valeur de la campagne.
+//  (a) The top-level `invariant_` functions of PoolInvariantTest are evaluated
+//      after each handler call and bite whatever the config.
+//      The mutation-testing mutation proves it: neutralising the band
+//      guard of swap() makes invariant_bandsAlwaysRespected fail, and only
+//      it. This layer carries the value of the campaign.
 //
-//  (b) Les assertions INTERNES aux wrappers (assertReservesTrackBalances,
-//      la conservation avec terme de frais du swapWrapper,
-//      assertGe(kAfter, kBefore)) sont, elles, decoratives sous ce mode :
-//      un revert d'assertion a l'interieur d'un wrapper est simplement
-//      discarde par le runner, jamais propage. Elles ne valent donc que
-//      par le test DETERMINISTE qui les execute vraiment, appel de wrapper
-//      par appel de wrapper (test_managerPathIsActiveAndConserves). Les
-//      proprietes de conservation qui portent sur l'ETAT COURANT, elles,
-//      sont promues en invariant_ de haut niveau ci-dessous
+//  (b) The assertions INTERNAL to the wrappers (assertReservesTrackBalances,
+//      the fee-term conservation of swapWrapper,
+//      assertGe(kAfter, kBefore)) are, for their part, decorative in this mode:
+//      an assertion revert inside a wrapper is simply
+//      discarded by the runner, never propagated. They are therefore only worth
+//      what the DETERMINISTIC test that really runs them is worth, wrapper call
+//      by wrapper call (test_managerPathIsActiveAndConserves). The
+//      conservation properties about the CURRENT STATE
+//      are promoted to top-level invariant_ functions below
 //      (invariant_reservesTrackBalancesExactly).
 //
-//  (c) Passer a `failOnRevert = true` demanderait de borner chaque depot
-//      au solde restant du handler et d'elargir la liste des selecteurs
-//      avales par swapWrapper (aujourd'hui FloorTouched / CeilingTouched
-//      seulement). Bonne hygiene, mais 300+ lignes d'infra heritee hors du
-//      mandat des deux invariants I.6. Le flip est porte en dette.
+//  (c) Switching to `failOnRevert = true` would require bounding each deposit
+//      by the handler's remaining balance and widening the list of selectors
+//      swallowed by swapWrapper (today FloorTouched / CeilingTouched
+//      only). Good hygiene, but 300+ lines of inherited infra outside the
+//      mandate of the two I.6 invariants. The flip is carried as debt.
 //
-// Residu assume : la couverture de campagne de I3
-// (`invariant_bandsAlwaysRespected`) sur la garde de bande de `swap()` n'est
-// PAS garantie au niveau run. Le fuzzer EDR choisit les selecteurs librement
-// et n'appelle pas forcement swapWrapper sur un run donne ; un
-// `assertGt(swapsExecuted, 0)` par run est auto-defait par le reducteur de
-// contre-exemple (verifie empiriquement). Le domaine retune de `swapWrapper`
-// garantit que les swaps QUI SONT fuzzes exercent le vrai chemin de la garde
-// de bande (au lieu de rebondir dessus sur des montants absurdes). Le cas
-// d'une garde de bande cassee est epingle par `invariant_bandsAlwaysRespected`
-// (mutation verifiee : les deux `require` de bande neutralises dans `swap()`
-// -> cet invariant, et lui seul, tombe) et par le deterministe
-// `test_managerPathIsActiveAndConserves` (30 swaps executes, tous sous
+// Accepted residue: the campaign coverage of I3
+// (`invariant_bandsAlwaysRespected`) on the band guard of `swap()` is
+// NOT guaranteed at run level. The EDR fuzzer picks selectors freely
+// and does not necessarily call swapWrapper on a given run; an
+// `assertGt(swapsExecuted, 0)` per run is self-defeating because of the
+// counterexample shrinker (verified empirically). The retuned domain of `swapWrapper`
+// guarantees that the swaps THAT ARE fuzzed exercise the real path of the
+// band guard (instead of bouncing off it on absurd amounts). The case
+// of a broken band guard is pinned by `invariant_bandsAlwaysRespected`
+// (mutation verified: the two band `require`s neutralised in `swap()`
+// -> this invariant, and only it, fails) and by the deterministic
+// `test_managerPathIsActiveAndConserves` (30 swaps executed, all under
 // manager).
 contract PoolInvariantTest is Test, PoolTestBase {
   PoolHandler public handler;
   uint256 public lastShareValue;
 
-  // Manager nomme pour l'epoch 1 par setUp. Adresse fixe et arbitraire, un
-  // simple EOA sans code : le seul role du manager dans ce harnais est de
-  // rendre pool.manager() non nul pour l'epoch du run, ce qui bascule
-  // swap() sur le chemin managerCut > 0 (defaut 4). Le manager ne recoit
-  // jamais de token ici (claimManagerFees n'est pas appele).
+  // Manager named for epoch 1 by setUp. Fixed, arbitrary address, a
+  // plain EOA without code: the manager's only role in this harness is to
+  // make pool.manager() non-zero for the run's epoch, which switches
+  // swap() onto the managerCut > 0 path (finding 4). The manager never receives
+  // any token here (claimManagerFees is not called).
   address internal constant MANAGER = address(0xA11CE);
 
   function setUp() public override {
@@ -394,30 +394,30 @@ contract PoolInvariantTest is Test, PoolTestBase {
 
     targetContract(address(handler));
 
-    // --- Chemin gestionnaire (defaut 4) --------------------------------
-    // Sans cette sequence, le handler ne nomme jamais de manager :
-    // managerCut vaut toujours zero et la garde de bande de swap() sur le
-    // NET du frais partage n'est jamais eprouvee. On nomme donc un manager
-    // pour l'epoch 1 et on fait entrer l'horloge dans cette epoch, comme
-    // deploySeededPoolWithManagerFixture de Pool.audit.test.ts.
+    // --- Manager path (finding 4) --------------------------------------
+    // Without this sequence, the handler never names a manager:
+    // managerCut is always zero and the band guard of swap() on the
+    // NET of the shared fee is never exercised. So we name a manager
+    // for epoch 1 and bring the clock into that epoch, like
+    // deploySeededPoolWithManagerFixture in Pool.audit.test.ts.
     //
-    // Trois transactions qu'un acteur reel envoie dans cet ordre (aucun
-    // vm.store, aucun etat inatteignable) :
-    //   1. l'owner nomme un manager pour une epoch future. setManager
-    //      l'autorise explicitement tant qu'aucune auction n'est branchee
-    //      (auction == address(0) && msg.sender == owner()) ; ce contrat de
-    //      test est l'owner (feeSetter du deploiement, cf. PoolTestBase).
-    //      Appel fait AVANT le warp, sans quoi _epoch > currentEpoch()
-    //      echouerait.
-    //   2. EPOCH_DURATION s'ecoule, l'epoch 1 commence. Le fuzz Foundry
-    //      n'avance pas block.timestamp entre deux appels du handler : apres
-    //      ce warp unique l'horloge reste dans l'epoch 1 pour tout le run,
-    //      donc manager() rend MANAGER a chaque appel et currentEpoch()
-    //      vaut 1 en permanence.
-    //   3. le manager fixe sa base de frais dans la fenetre de priorite
+    // Three transactions a real actor sends in this order (no
+    // vm.store, no unreachable state):
+    //   1. the owner names a manager for a future epoch. setManager
+    //      explicitly allows it as long as no auction is wired
+    //      (auction == address(0) && msg.sender == owner()); this test
+    //      contract is the owner (feeSetter of the deployment, see PoolTestBase).
+    //      Call made BEFORE the warp, otherwise _epoch > currentEpoch()
+    //      would fail.
+    //   2. EPOCH_DURATION elapses, epoch 1 begins. Foundry fuzz does not
+    //      advance block.timestamp between two handler calls: after
+    //      this single warp the clock stays in epoch 1 for the whole run,
+    //      so manager() returns MANAGER on every call and currentEpoch()
+    //      is permanently 1.
+    //   3. the manager sets its fee base within the priority window
     //      (offset 1 s < PRIORITY_WINDOW = 12 s). lastSetFeeEpoch ==
-    //      currentEpoch() == 1, donc feeInForce() rend feeNum (5) et le run
-    //      tourne sous un manager actif a tarif fixe.
+    //      currentEpoch() == 1, so feeInForce() returns feeNum (5) and the run
+    //      goes under an active manager at a fixed rate.
     pool.setManager(1, MANAGER);
     vm.warp(pool.GENESIS() + pool.EPOCH_DURATION() + 1);
     vm.prank(MANAGER);
@@ -430,22 +430,22 @@ contract PoolInvariantTest is Test, PoolTestBase {
     assertLe(pool.reserves(2), lbtc.balanceOf(address(pool)));
   }
 
-  // Forme FORTE de I1 : la ligne ci-dessus n'affirme qu'un `<=`, celle-ci
-  // affirme l'egalite exacte. Sur chaque jambe du panier BTC, le solde
-  // ERC-20 du pool se repartit a l'unite pres entre la reserve active et
-  // les deux registres de frais que swap() alimente sans jamais sortir les
-  // fonds du pool :
+  // STRONG form of I1: the line above only asserts a `<=`, this one
+  // asserts exact equality. On each leg of the BTC basket, the pool's
+  // ERC-20 balance splits to the unit between the active reserve and
+  // the two fee registries that swap() feeds without ever moving
+  // funds out of the pool:
   //   reserves(i) + protocolFeesOwed(i) + feesOwed(MANAGER, i)
-  //     == balanceOf(pool) pour la jambe i.
-  // addLiquidity / removeLiquidity bougent reserve et solde du meme
-  // montant ; swap deplace protocolCut / managerCut de `reserves` vers les
-  // registres feesOwed sans toucher au solde ; le MINIMUM_LIQUIDITY brule
-  // l'est en PARTS LP, pas en jeton du panier, il ne pese pas ici ; le
-  // loyer MRN est verse dans un AUTRE jeton et n'entre pas dans l'egalite.
+  //     == balanceOf(pool) for leg i.
+  // addLiquidity / removeLiquidity move reserve and balance by the same
+  // amount; swap moves protocolCut / managerCut from `reserves` to the
+  // feesOwed registries without touching the balance; the burned MINIMUM_LIQUIDITY
+  // is burned in LP SHARES, not in basket token, so it weighs nothing here; the
+  // MRN rent is paid in ANOTHER token and does not enter the equality.
   //
-  // La somme sur les managers se reduit a feesOwed(MANAGER, i) tant que
-  // setUp ne nomme qu'un seul manager. Si un jour il y en a plusieurs,
-  // cette somme doit iterer sur eux.
+  // The sum over managers reduces to feesOwed(MANAGER, i) as long as
+  // setUp names only one manager. If there are ever several,
+  // this sum must iterate over them.
   function invariant_reservesTrackBalancesExactly() view public {
     MockWrappedBTC[3] memory legs = [wbtc, cbbtc, lbtc];
     for (uint256 i; i < 3; i++) {
@@ -456,76 +456,76 @@ contract PoolInvariantTest is Test, PoolTestBase {
     }
   }
 
-  // Garde de vacuite de campagne, versant PAR APPEL. Le runner EDR evalue
-  // chaque invariant_ apres CHAQUE appel du handler, jamais seulement en
-  // fin de run : un `assertGt(totalCalls, seuil)` pose ici mordrait a
-  // l'appel numero `seuil`, quel que soit l'etat reel de la campagne. Ce
-  // qu'on peut affirmer par appel sans faux positif : passe la montee en
-  // charge (100 appels de wrapper comptes), le pool a ete amorce. C'est
-  // solide, pas seulement probable : avant amorcage, seuls
-  // addLiquidityWrapper et addThenRemoveRoundTrip n'annulent pas leur
-  // increment de totalCalls (swapWrapper divise par une reserve nulle,
-  // removeLiquidityWrapper divise burnedShares par un supply nul), et ces
-  // deux-la amorcent le pool. Donc totalCalls > 0 => totalSupply() > 0, et
-  // atteindre 100 sans amorcage est impossible. Un handler revert-bloque
-  // des le depart reste a totalCalls == 0 et prend le early-return ; c'est
-  // afterInvariant, en fin de run, qui exige alors le seuil haut.
+  // Campaign emptiness guard, PER CALL side. The EDR runner evaluates
+  // each invariant_ after EACH handler call, never only at
+  // end of run: an `assertGt(totalCalls, threshold)` placed here would bite at
+  // call number `threshold`, whatever the real state of the campaign. What
+  // can be asserted per call without a false positive: past the ramp-up
+  // (100 counted wrapper calls), the pool has been seeded. This is
+  // solid, not just probable: before seeding, only
+  // addLiquidityWrapper and addThenRemoveRoundTrip do not cancel their
+  // totalCalls increment (swapWrapper divides by a zero reserve,
+  // removeLiquidityWrapper divides burnedShares by a zero supply), and these
+  // two seed the pool. So totalCalls > 0 => totalSupply() > 0, and
+  // reaching 100 without seeding is impossible. A revert-blocked handler
+  // from the start stays at totalCalls == 0 and takes the early-return; it is
+  // afterInvariant, at end of run, that then requires the high threshold.
   //
-  // On ne peut PAS exiger ici assertGt(swapsExecuted, 0) : le fuzzer tire
-  // les montants de swap sans connaitre les bandes 13 / 53, et un run
-  // entier ou chaque swap tente touche une bande (catch -> retour 0, pas
-  // d'increment) est un resultat de fuzz frequent, pas une pathologie. La
-  // couverture "un swap mute vraiment les reserves, sous manager" est
-  // pinnee par test_managerPathIsActiveAndConserves (30 swaps deterministes
-  // a montant modeste, tous executes).
-  // I.7 #12 : la tautologie est posee comme un filet, pas comme une
-  // propriete. `totalCalls > 100` implique `totalSupply > 0` par
-  // construction : avant amorcage, seuls `addLiquidityWrapper` et
-  // `addThenRemoveRoundTrip` n'annulent pas leur increment de
-  // `totalCalls` (les autres divisent par une reserve ou un supply
-  // nuls et revert en tete), et ces deux-la amorcent le pool. Donc
-  // `totalCalls > 100` -> `totalSupply > 0`, point. L'assertion tient
-  // pour la forme — un futur changement qui briserait cette implication
-  // (un `addLiquidityWrapper` qui n'amorce pas, par exemple) la ferait
-  // tomber, et c'est exactement le signal qu'on cherche. On NE SUPPRIME
-  // PAS l'assert, c'est l'assertion elle-meme qui est tautologique, pas
-  // le filet.
+  // We can NOT require assertGt(swapsExecuted, 0) here: the fuzzer draws
+  // the swap amounts without knowing the 13 / 53 bands, and an
+  // entire run where every attempted swap touches a band (catch -> return 0, no
+  // increment) is a frequent fuzz outcome, not a pathology. The
+  // coverage "a swap really mutates the reserves, under manager" is
+  // pinned by test_managerPathIsActiveAndConserves (30 deterministic swaps
+  // of modest amount, all executed).
+  // I.7 #12: the tautology is laid down as a safety net, not as a
+  // property. `totalCalls > 100` implies `totalSupply > 0` by
+  // construction: before seeding, only `addLiquidityWrapper` and
+  // `addThenRemoveRoundTrip` do not cancel their increment of
+  // `totalCalls` (the others divide by a zero reserve or supply
+  // and revert at the top), and these two seed the pool. So
+  // `totalCalls > 100` -> `totalSupply > 0`, full stop. The assertion holds
+  // for form's sake: a future change that broke this implication
+  // (an `addLiquidityWrapper` that does not seed, for example) would make it
+  // fail, and that is exactly the signal we are after. We DO NOT REMOVE
+  // the assert, it is the assertion itself that is tautological, not
+  // the net.
   function invariant_campaignDidSomething() view public {
     if (handler.totalCalls() < 100) return;
     assertGt(pool.totalSupply(), 0);
   }
 
-  // Garde de vacuite de campagne, versant FIN DE RUN. afterInvariant()
-  // tourne une seule fois par run, apres le dernier appel : c'est le seul
-  // point ou un seuil HAUT sur le compteur cumule a un sens. Sous la
-  // profondeur EDR par defaut (aucun forge-config dans ce fichier), les
-  // runs de calibrage terminent entre ~180 et ~360 appels de wrapper
-  // comptes (le compteur est increment en tete de wrapper, donc annule par
-  // les appels qui revert). Le plancher 100 est franchement sous ce
-  // minimum observe et franchement au-dessus de zero : un run qui n'y
-  // arrive pas est un run ou le handler a revert-bloque tot, campagne vide.
+  // Campaign emptiness guard, END-OF-RUN side. afterInvariant()
+  // runs once per run, after the last call: it is the only
+  // point where a HIGH threshold on the cumulative counter makes sense. Under the
+  // default EDR depth (no forge-config in this file), the
+  // calibration runs end between ~180 and ~360 counted wrapper
+  // calls (the counter is incremented at the head of the wrapper, so cancelled
+  // by calls that revert). The floor of 100 is clearly below this
+  // observed minimum and clearly above zero: a run that does not
+  // reach it is a run where the handler revert-blocked early, empty campaign.
   //
-  // PAS de early-return `if (totalCalls == 0) return;` : la pathologie visee
-  // (handler revert-bloque des le premier appel -> totalCalls == 0) est
-  // EXACTEMENT la condition sur laquelle ce early-return laissait passer le
-  // run. Il n'existe pas de passe afterInvariant a zero appel sous le runner
-  // EDR : Auction.invariant.t.sol le prouve, son afterInvariant assert
-  // `placeBidsOk > 0` sans aucune garde et 64 runs restent verts. La passe
-  // post-setUp que l'ancien commentaire invoquait n'execute pas
-  // afterInvariant (elle evalue les invariant_, pas ce hook).
+  // NO early-return `if (totalCalls == 0) return;`: the targeted pathology
+  // (handler revert-blocked from the first call -> totalCalls == 0) is
+  // EXACTLY the condition on which this early-return let the
+  // run pass. There is no afterInvariant pass with zero calls under the
+  // EDR runner: Auction.invariant.t.sol proves it, its afterInvariant asserts
+  // `placeBidsOk > 0` with no guard and 64 runs stay green. The
+  // post-setUp pass that the old comment invoked does not execute
+  // afterInvariant (it evaluates the invariant_ functions, not this hook).
   //
-  // On n'y assert PAS swapsExecuted > 0. Sous le runner EDR le fuzzer choisit
-  // les selecteurs librement et n'est jamais contraint d'appeler swapWrapper
-  // sur un run donne ; des qu'afterInvariant peut echouer pour une raison,
-  // le reducteur de contre-exemple minimise vers une sequence sans swap
-  // (add / remove / round-trip n'incrementent jamais swapsExecuted) et la
-  // rapporte comme contre-exemple. L'assertion serait auto-defaitable.
-  // Verifie empiriquement : elle rougissait les 7 invariants sur des
-  // sequences shrinkees 100 % sans swap. Le retune du domaine de swapWrapper
-  // (cf. son commentaire) garantit la QUALITE des swaps fuzzes, pas leur
-  // FREQUENCE. La couverture de la garde de bande sur le chemin swap() est
-  // portee par invariant_bandsAlwaysRespected (mutation verifiee : boucle de
-  // bande neutralisee -> il tombe seul) et par le deterministe
+  // We do NOT assert swapsExecuted > 0 here. Under the EDR runner the fuzzer picks
+  // selectors freely and is never constrained to call swapWrapper
+  // on a given run; as soon as afterInvariant can fail for one reason,
+  // the counterexample shrinker minimises toward a sequence without swaps
+  // (add / remove / round-trip never increment swapsExecuted) and
+  // reports it as a counterexample. The assertion would be self-defeating.
+  // Verified empirically: it turned all 7 invariants red on
+  // shrunk sequences 100 % without swaps. The retune of the swapWrapper domain
+  // (see its comment) guarantees the QUALITY of fuzzed swaps, not their
+  // FREQUENCY. Coverage of the band guard on the swap() path is
+  // carried by invariant_bandsAlwaysRespected (mutation verified: band
+  // loop neutralised -> it alone fails) and by the deterministic
   // test_managerPathIsActiveAndConserves (30 swaps).
   function afterInvariant() view public {
     assertGt(handler.totalCalls(), 100);
@@ -540,50 +540,50 @@ contract PoolInvariantTest is Test, PoolTestBase {
     lastShareValue = currentShareValue;
   }
 
-  // G2 en fuzz : pour tout addLiquidity reussi observe pendant le run,
-  // chaque reserve a grandi d'au moins 1 (ceilDiv, jamais une troncature qui
-  // livrerait 0 tout en frappant des parts, Pool.sol:108). Le drapeau est mis
-  // a jour par le handler lui-meme, seul a voir le delta avant/apres un appel
-  // precis ; cet invariant ne fait que l'exposer au runner.
+  // G2 in fuzz: for every successful addLiquidity observed during the run,
+  // each reserve grew by at least 1 (ceilDiv, never a truncation that
+  // would deliver 0 while minting shares, Pool.sol:108). The flag is
+  // updated by the handler itself, the only one to see the before/after delta of one
+  // specific call; this invariant merely exposes it to the runner.
   function invariant_addLiquidityDeliversAllThreeLegs() view public {
     assertTrue(handler.allAddLiquidityLegsGrew());
   }
 
-  // Pour chaque indice, la reserve doit rester strictement entre floor % et
-  // ceiling % de la somme des trois (Pool.sol:151-154), en ratios et non en
-  // valeurs absolues : c'est la garde que swap() applique a chaque appel.
-  // Piege connu et volontairement non masque : addLiquidity et
-  // removeLiquidity sont proportionnels EN THEORIE, mais aucun des deux ne
-  // porte cette boucle ; sur des reserves tres inegales, la troncature
-  // entiere d'un depot ou d'un retrait peut deriver les ratios sans qu'aucun
-  // require ne s'y oppose.
+  // For each index, the reserve must stay strictly between floor % and
+  // ceiling % of the sum of the three (Pool.sol:151-154), in ratios and not in
+  // absolute values: this is the guard swap() applies on every call.
+  // Known trap, deliberately left unmasked: addLiquidity and
+  // removeLiquidity are proportional IN THEORY, but neither
+  // carries this loop; on very unequal reserves, the integer truncation
+  // of a deposit or a withdrawal can drift the ratios with no
+  // require to oppose it.
   //
-  // Ce que cet invariant affirme, exactement : la propriete est vraie sur les
-  // pools d'une taille economiquement reelle, c'est-a-dire au moins une unite
-  // de BTC par jambe (MIN_ECONOMIC_RESERVE, en tete de PoolHandler, qui borne
-  // addLiquidityWrapper, removeLiquidityWrapper et addThenRemoveRoundTrip).
-  // Elle n'est PAS affirmee en dessous de ce seuil, et ce n'est pas une
-  // faiblesse du contrat : sur un pool de poussiere, l'unite indivisible du
-  // satoshi pese autant que la reserve elle-meme, si bien que c'est la
-  // troncature entiere qui fixe les ratios et non la courbe. Un tel etat n'a
-  // aucun sens de marche : personne ne cote un pool de trois millioniemes de
-  // BTC, et l'arbitrage qui redresse les ratios n'y a plus de granularite
-  // pour operer.
+  // What this invariant asserts, exactly: the property is true on
+  // pools of an economically real size, i.e. at least one unit
+  // of BTC per leg (MIN_ECONOMIC_RESERVE, at the top of PoolHandler, which bounds
+  // addLiquidityWrapper, removeLiquidityWrapper and addThenRemoveRoundTrip).
+  // It is NOT asserted below this threshold, and this is not a
+  // weakness of the contract: on a dust pool, the indivisible satoshi unit
+  // weighs as much as the reserve itself, so it is the integer
+  // truncation that fixes the ratios and not the curve. Such a state makes
+  // no market sense: nobody quotes a pool of three millionths of a
+  // BTC, and the arbitrage that restores the ratios has no granularity
+  // left to operate.
   //
-  // Trace du fait constate, a ne pas effacer. Avant ce bornage, pousse en
-  // diagnostic ponctuel a `invariant.runs = 3000` / `invariant.depth = 500`
-  // (via un commentaire `forge-config:` local, retire depuis), une longue
-  // chaine alternant addLiquidityWrapper et removeLiquidityWrapper, sans
-  // qu'aucun swap n'intervienne, faisait echouer l'invariant avec
-  // `assertion failed: 169600 >= 169600` : la somme des trois reserves valait
-  // alors 3 200 unites, soit 0,000032 BTC, dont 1 696 sur la jambe fautive,
-  // qui touchait donc son plafond a l'unite pres (1 696 * 100 = 53 * 3 200).
-  // Le contre-exemple etait donc arithmetique, pas economique. Depuis le
-  // bornage, la meme configuration 3000 / 500 passe : 1 500 000 appels de
-  // handler sans un seul ratio hors bande.
+  // Record of the finding, not to be erased. Before this bounding, pushed as a
+  // one-off diagnostic to `invariant.runs = 3000` / `invariant.depth = 500`
+  // (via a local `forge-config:` comment, since removed), a long
+  // chain alternating addLiquidityWrapper and removeLiquidityWrapper, with
+  // no swap in between, made the invariant fail with
+  // `assertion failed: 169600 >= 169600`: the sum of the three reserves was
+  // then 3 200 units, i.e. 0.000032 BTC, of which 1 696 on the faulty leg,
+  // which thus hit its ceiling to the unit (1 696 * 100 = 53 * 3 200).
+  // The counterexample was therefore arithmetic, not economic. Since the
+  // bounding, the same 3000 / 500 configuration passes: 1 500 000 handler
+  // calls without a single out-of-band ratio.
   function invariant_bandsAlwaysRespected() view public {
     uint256 sum = uint256(pool.reserves(0)) + pool.reserves(1) + pool.reserves(2);
-    if (sum == 0) return; // pool jamais amorce : aucune bande a verifier
+    if (sum == 0) return; // pool never seeded: no band to check
 
     uint256 floor_ = pool.floor();
     uint256 ceiling_ = pool.ceiling();
@@ -594,44 +594,44 @@ contract PoolInvariantTest is Test, PoolTestBase {
     }
   }
 
-  // Defaut 4 : la garde de bande de swap() porte sur le NET du frais partage
-  // (_amount - protocolCut - managerCut), jamais sur le brut. Cette
-  // propriete n'est reellement eprouvee que si des swaps tournent sous un
-  // manager nomme (managerCut > 0). setUp en nomme un pour l'epoch 1 et fait
-  // entrer l'horloge dans cette epoch ; ce handler n'a pas de warpWrapper,
-  // l'horloge ne bouge plus, donc manager() rend MANAGER a chaque appel et
-  // CHAQUE swap execute l'est sous manager. D'ou l'egalite exacte, plus
-  // forte qu'un simple `> 0` : si un futur remaniement (warpWrapper ajoute,
-  // fixture qui re-vide le chemin gestionnaire) faisait deriver l'horloge,
-  // swapsUnderManager decrocherait de swapsExecuted et cet invariant
-  // mordrait au lieu de passer en silence. Le early-return couvre la
-  // fenetre d'avant le premier swap, ou il n'y a rien a exiger.
+  // Finding 4: the band guard of swap() applies to the NET of the shared fee
+  // (_amount - protocolCut - managerCut), never to the gross. This
+  // property is only really exercised if swaps run under a named
+  // manager (managerCut > 0). setUp names one for epoch 1 and brings the
+  // clock into that epoch; this handler has no warpWrapper,
+  // the clock no longer moves, so manager() returns MANAGER on every call and
+  // EVERY executed swap runs under a manager. Hence the exact equality, stronger
+  // than a simple `> 0`: if a future refactor (warpWrapper added,
+  // fixture that empties the manager path again) made the clock drift,
+  // swapsUnderManager would detach from swapsExecuted and this invariant
+  // would bite instead of passing silently. The early-return covers the
+  // window before the first swap, where there is nothing to require.
   //
-  // I.7 #12 : ALARME DE HARNAIS. Cette invariant est plus utile comme
-  // detecteur de regression du setUp que comme une propriete de l'AMM
-  // elle-meme. Elle NE SERT PAS a prouver que le managerCut > 0 (la
-  // tautologie tient), elle sert a prouver que le harnais reste
-  // structurellement en mesure de l'exercer. Si un futur remaniement
-  // ajoutait un warpWrapper ou re-vidait le chemin gestionnaire, le
-  // compteur decrocherait et l'invariant tomberait. Le jour ou
-  // quelqu'un ouvre ce fichier, c'est ce role qu'il faut voir — pas
-  // une verification d'audit du swap.
+  // I.7 #12: HARNESS ALARM. This invariant is more useful as a
+  // regression detector for setUp than as a property of the AMM
+  // itself. It does NOT serve to prove that managerCut > 0 (the
+  // tautology holds), it serves to prove that the harness remains
+  // structurally able to exercise it. If a future refactor
+  // added a warpWrapper or emptied the manager path again, the
+  // counter would detach and the invariant would fail. The day
+  // someone opens this file, this is the role to see, not
+  // an audit check of the swap.
   function invariant_managerPathWasExercised() view public {
     if (handler.swapsExecuted() == 0) return;
     assertEq(handler.swapsUnderManager(), handler.swapsExecuted());
   }
 
-  // Verite de terrain du harnais elargi : setUp doit produire un manager
-  // ACTIF (nomme + horloge dans son epoch + base de frais fixee), et un
-  // swap qui accroit `feesOwed[MANAGER]` doit conserver l'actif du pool
-  // sous la forme reserves + registres de frais. Verifie hors campagne de
-  // fuzz, sur une sequence deterministe et bornee : les montants restent
-  // modestes (un seul add a 1e8, trente swaps a ~1e6) pour garder une
-  // trace lisible et rejouable a la main, pas pour eviter un debordement.
-  // Le calcul de k dans swapWrapper est en uint256 depuis ac25bad, il ne
-  // deborde plus. Sans ce test, une regression de fixture qui re-viderait
-  // le chemin gestionnaire passerait les invariants (early-return sur
-  // swapsExecuted == 0) sans bruit.
+  // Ground truth of the widened harness: setUp must produce an ACTIVE
+  // manager (named + clock within its epoch + fee base set), and a
+  // swap that grows `feesOwed[MANAGER]` must conserve the pool's assets
+  // in the form reserves + fee registries. Checked outside the fuzz campaign,
+  // on a deterministic, bounded sequence: amounts stay
+  // modest (a single add at 1e8, thirty swaps at ~1e6) to keep a
+  // trace readable and replayable by hand, not to avoid an overflow.
+  // The k computation in swapWrapper is in uint256 since ac25bad, it no longer
+  // overflows. Without this test, a fixture regression that emptied
+  // the manager path again would pass the invariants (early-return on
+  // swapsExecuted == 0) without noise.
   function test_managerPathIsActiveAndConserves() public {
     assertEq(pool.manager(), MANAGER);
     assertEq(pool.currentEpoch(), 1);

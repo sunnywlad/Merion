@@ -67,12 +67,12 @@ contract RemoveLiquidityFuzzNotEmptyPool is Test, PoolTestBase {
   }
 
   function test_FuzzBurnedSharesExceedingSupplyRevertsWithPanic(uint256 burnedShares) public {
-    // Borne choisie pour faire deborder la multiplication reserves(0) *
-    // burnedShares elle-meme (Pool.sol:125), avant division ou troncature
-    // uint72 : ce point-la panique par construction du contrele d'overflow
-    // de Solidity, contrairement a un simple burnedShares > supply, qui
-    // laisse une zone ou amountsOut[i] deborde son cast uint72 sans que la
-    // valeur tronquee resultante depasse forcement reserves[i].
+    // Bound chosen to make the multiplication reserves(0) *
+    // burnedShares itself overflow (Pool.sol:125), before division or uint72
+    // truncation: this point panics by construction of Solidity's overflow
+    // check, unlike a plain burnedShares > supply, which
+    // leaves a zone where amountsOut[i] overflows its uint72 cast without the
+    // resulting truncated value necessarily exceeding reserves[i].
     uint256 overflowThreshold = type(uint256).max / pool.reserves(0) + 1;
     burnedShares = bound(burnedShares, overflowThreshold, type(uint256).max);
 

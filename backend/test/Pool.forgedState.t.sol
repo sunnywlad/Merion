@@ -5,31 +5,31 @@ import {Test} from "forge-std/Test.sol";
 import {PoolTestBase} from "./PoolTestBase.sol";
 import {Pool} from "../contracts/Pool.sol";
 
-// Deux comportements qui ne sont observables qu'en forgeant l'etat des
-// reserves par `vm.store`, parce qu'aucune sequence d'appels ABI legitime ne
-// peut les produire :
+// Two behaviours that are only observable by forging the state of the
+// reserves with `vm.store`, because no legitimate sequence of ABI calls
+// can produce them:
 //
-//   - G2 (ceilDiv) : une jambe a 1 satoshi face a une ancre enorme.
-//     L'amorcage est desormais a montants egaux (Pool.sol:93) et les bandes
-//     (floor = 13 %, Pool.sol:20) empechent tout swap de vider une jambe en
-//     dessous de 13 % de la somme des trois reserves : sur un pool de taille
-//     realiste, "13 % de la somme" reste tres au-dessus de 1 satoshi. Le seul
-//     moyen d'obtenir une jambe a 1 face a une ancre bien plus grosse est donc
-//     de forcer l'etat.
+//   - G2 (ceilDiv): a leg at 1 satoshi facing a huge anchor.
+//     Seeding is now at equal amounts (Pool.sol:93) and the bands
+//     (floor = 13 %, Pool.sol:20) prevent any swap from draining a leg
+//     below 13 % of the sum of the three reserves: on a realistically
+//     sized pool, "13 % of the sum" stays far above 1 satoshi. The only
+//     way to get a leg at 1 facing a much bigger anchor is therefore
+//     to force the state.
 //
-//   - Bandes depuis un etat deja hors bande : addLiquidity et removeLiquidity
-//     sont proportionnels mais jamais gardes (aucune boucle de bandes n'y
-//     existe), donc un pool qui serait hors bande resterait hors bande apres
-//     l'un ou l'autre, sans que rien ne le signale. Cet etat de depart
-//     lui-meme n'est jamais atteignable en nominal (voir le raisonnement
-//     ci-dessus) : il faut le forcer pour observer comment swap() reagit face
-//     a lui.
+//   - Bands from an already out-of-band state: addLiquidity and
+//     removeLiquidity are proportional but never guarded (no band loop
+//     exists in them), so a pool that were out of band would stay out of
+//     band after either, with nothing to flag it. This starting state
+//     is itself never reachable nominally (see the reasoning
+//     above): it must be forced to observe how swap() reacts
+//     to it.
 //
-// La technique de recherche du slot de `reserves` est dupliquee depuis
-// test/Pool.invariant.t.sol plutot que partagee : ce fichier n'a pas besoin du
-// PoolHandler ni du reste de l'appareillage d'invariants, et la convention du
-// projet est de dupliquer ce genre de petit helper plutot que de forcer un
-// import croise entre suites independantes (voir test/README.md).
+// The technique for finding the `reserves` slot is duplicated from
+// test/Pool.invariant.t.sol rather than shared: this file needs neither the
+// PoolHandler nor the rest of the invariant apparatus, and the project's
+// convention is to duplicate this kind of small helper rather than force a
+// cross import between independent suites (see test/README.md).
 contract PoolForgedStateTest is Test, PoolTestBase {
 
   function _findReservesSlot() internal returns (bytes32) {
@@ -60,72 +60,72 @@ contract PoolForgedStateTest is Test, PoolTestBase {
   }
 
   // ---------------------------------------------------------------------
-  // G2 : ceilDiv livre au moins 1 unite a la jambe poussiere
+  // G2: ceilDiv yields at least 1 unit to the dust leg
   // ---------------------------------------------------------------------
 
   function test_AddLiquidityCeilDivDeliversAtLeastOneUnitOnDustLeg() public {
     bytes32 slot = _findReservesSlot();
-    // totalSupply() = 3 * 1000e8 (mintedShares du depositor + MINIMUM_LIQUIDITY
-    // brulee vers l'adresse morte, Pool.sol:91-98) : inchange par le forgeage,
-    // qui ne touche que le slot de `reserves`.
+    // totalSupply() = 3 * 1000e8 (depositor's mintedShares + MINIMUM_LIQUIDITY
+    // burned to the dead address, Pool.sol:91-98): unchanged by the forging,
+    // which only touches the `reserves` slot.
     uint256 supplyBefore = pool.totalSupply();
-    assertEq(supplyBefore, 3 * 1000e8, "supplyBefore inattendu apres l'amorcage");
+    assertEq(supplyBefore, 3 * 1000e8, "unexpected supplyBefore after seeding");
 
-    uint256 anchorReserve = 1_000_000e8; // la "grosse jambe" (ancre = token0)
-    uint256 dustReserve = 1;             // la "jambe tres petite (1 satoshi)" (token1)
+    uint256 anchorReserve = 1_000_000e8; // the "big leg" (anchor = token0)
+    uint256 dustReserve = 1;             // the "very small leg (1 satoshi)" (token1)
     _forgeReserves(slot, anchorReserve, dustReserve, anchorReserve);
 
-    uint256 amount = 1e8; // 1 BTC, ancre sur token0
+    uint256 amount = 1e8; // 1 BTC, anchored on token0
     // amounts[1] = ceilDiv(amount * dustReserve, anchorReserve)
     //            = ceilDiv(1e8 * 1, 1_000_000e8) = ceilDiv(1e8, 1e14)
-    // Une troncature (division entiere ordinaire) donnerait 1e8 / 1e14 = 0 :
-    // la jambe ne recevrait rien, alors que mintedShares, lui, resterait
-    // strictement positif (calcul ci-dessous) : des parts frappees contre
-    // rien depose sur cette jambe. ceilDiv, lui, arrondit vers le haut des
-    // que le reste est non nul : le resultat est 1, jamais 0.
+    // A truncation (ordinary integer division) would give 1e8 / 1e14 = 0:
+    // the leg would receive nothing, while mintedShares would remain
+    // strictly positive (computed below): shares minted against
+    // nothing deposited on this leg. ceilDiv rounds up as soon
+    // as the remainder is non-zero: the result is 1, never 0.
     //
     // mintedShares = supplyBefore * amount / anchorReserve
-    //              = 300 000 000 000 * 1e8 / 1e14
-    //              = 300 000 000 000 / 1 000 000
-    //              = 300 000 (division exacte)
+    //              = 300,000,000,000 * 1e8 / 1e14
+    //              = 300,000,000,000 / 1,000,000
+    //              = 300,000 (exact division)
     uint256 expectedMintedShares = 300_000;
 
     uint256 mintedShares = pool.addLiquidity(0, amount, 0);
 
-    assertEq(mintedShares, expectedMintedShares, "mintedShares ne correspond pas au calcul a la main");
+    assertEq(mintedShares, expectedMintedShares, "mintedShares does not match the hand calculation");
     assertEq(
       pool.reserves(1),
       dustReserve + 1,
-      "ceilDiv doit livrer au moins 1 unite a la jambe poussiere, jamais 0 comme une troncature l'aurait fait"
+      "ceilDiv must deliver at least 1 unit to the dust leg, never 0 as truncation would"
     );
   }
 
   // ---------------------------------------------------------------------
-  // Bandes : la garde de swap() ne "pardonne" jamais un etat deja hors bande
+  // Bands: swap()'s guard never "forgives" an already out-of-band state
   // ---------------------------------------------------------------------
 
   function test_SwapRejectsAnyArrivalStateEvenFromAnAlreadyOutOfBandForgedState() public {
     bytes32 slot = _findReservesSlot();
 
     // reserves = [1000e8, 50e8, 1000e8], sum = 2050e8. token1 = 50/2050 =
-    // 2,44 %, tres sous son plancher (13 %) ; token0 et token2 = 1000/2050 =
-    // 48,78 %, chacun a l'interieur de sa bande. Etat inatteignable en
-    // nominal (bootstrap egal, add/remove proportionnels, swap garde) :
-    // observable uniquement force.
+    // 2.44 %, far below its floor (13 %); token0 and token2 = 1000/2050 =
+    // 48.78 %, each inside its band. State unreachable
+    // nominally (equal bootstrap, proportional add/remove, guarded swap):
+    // observable only when forced.
     _forgeReserves(slot, 1000e8, 50e8, 1000e8);
 
-    // Un swap modeste entre les jambes 0 et 2 (token1 n'est ni l'entree ni
-    // la sortie, et ne bouge donc pas en valeur absolue) : calcul a la main
-    // (feeNum = 5, amount = 1e8) :
-    //   amountAfterFee = 1e8 * 995 / 1000 = 99 500 000
-    //   amountOut ~= 99 401 000 (amountAfterFee * 1000e8 / (amountAfterFee + 1000e8))
-    //   afterSwapReserves ~= [100 100 000 000, 5 000 000 000, 99 900 599 000]
-    //   sum ~= 205 000 599 000
-    //   token0 ~= 48,83 % (5-53 OK), token1 ~= 2,44 % (< 13, en defaut)
-    // La boucle de Pool.sol (lignes 151-154) traite l'indice 0 en premier :
-    // il passe ses deux controles (plafond et plancher), donc c'est bien
-    // l'indice 1 qui interrompt l'appel, avec FloorTouched(1) — jamais
-    // CeilingTouched(0), et jamais un defaut sur l'indice 2 (jamais atteint).
+    // A modest swap between legs 0 and 2 (token1 is neither the input nor
+    // the output, and so does not move in absolute value): computed by hand
+    // (feeNum = 5, amount = 1e8):
+    //   amountAfterFee = 1e8 * 995 / 1000 = 99,500,000
+    //   amountOut ~= 99,401,000 (amountAfterFee * 1000e8 / (amountAfterFee + 1000e8))
+    //   afterSwapReserves ~= [100,100,000,000, 5,000,000,000, 99,900,599,000]
+    //   sum ~= 205,000,599,000
+    //   token0 ~= 48.83 % (5-53 OK), token1 ~= 2.44 % (< 13, in default)
+    // The loop in Pool.sol (lines 151-154) handles index 0 first:
+    // it passes both its checks (ceiling and floor), so it is index 1
+    // that interrupts the call, with FloorTouched(1), never
+    // CeilingTouched(0), and never a failure on index 2 (never reached).
     vm.expectRevert(abi.encodeWithSelector(Pool.FloorTouched.selector, 1));
     pool.swap(0, 1e8, 2, 0);
   }
@@ -134,22 +134,22 @@ contract PoolForgedStateTest is Test, PoolTestBase {
     bytes32 slot = _findReservesSlot();
     _forgeReserves(slot, 1000e8, 50e8, 1000e8);
 
-    // Ni addLiquidity ni removeLiquidity ne portent la boucle de bandes
-    // (elle vit seulement dans swap(), Pool.sol:151-154) : contrairement a
-    // swap(), un depot ou un retrait proportionnel restent appelables sur ce
-    // pool deja hors bande. Ils ne la corrigent pas (ils restent
-    // proportionnels, donc preservent le ratio hors bande), mais ils ne la
-    // voient simplement pas : c'est le piege que le fuzzing doit pouvoir
-    // reveler (voir Pool.invariant.t.sol, invariant_bandsAlwaysRespected).
+    // Neither addLiquidity nor removeLiquidity carries the band loop
+    // (it lives only in swap(), Pool.sol:151-154): unlike
+    // swap(), a proportional deposit or withdrawal stays callable on this
+    // already out-of-band pool. They do not fix it (they stay
+    // proportional, hence preserve the out-of-band ratio), but they simply
+    // do not see it: this is the trap fuzzing must be able to
+    // reveal (see Pool.invariant.t.sol, invariant_bandsAlwaysRespected).
     uint256 mintedShares = pool.addLiquidity(0, 100e8, 0);
-    assertGt(mintedShares, 0, "addLiquidity doit rester appelable sur un pool force hors bande");
+    assertGt(mintedShares, 0, "addLiquidity must stay callable on a pool forced out of band");
 
     uint256[3] memory minOut;
     uint256[3] memory amountsOut = pool.removeLiquidity(mintedShares, minOut);
     assertGt(
       amountsOut[0] + amountsOut[1] + amountsOut[2],
       0,
-      "removeLiquidity doit rester appelable sur un pool force hors bande"
+      "removeLiquidity must stay callable on a pool forced out of band"
     );
   }
 }

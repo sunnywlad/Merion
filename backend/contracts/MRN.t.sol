@@ -36,13 +36,13 @@ contract MRNTest is Test {
     assertEq(mrn.totalSupply(), FIXED_SUPPLY);
   }
 
-  // I.3 — MRN herite ERC20Burnable pour permettre le partage 70 / 30 du
-  // produit de l'enchere (build-auction.md 4.5) : `mrn.burn(30 %)` exige
-  // une reduction du totalSupply, et un ERC-20 sans `burn` ne peut pas
-  // le faire sans mentir. Le test verifie les deux effets : le solde
-  // du bruler baisse, ET le totalSupply baisse, ce qui distingue
-  // ERC20Burnable d'un simple transfert vers 0x...dEaD (qui ne touche
-  // pas le totalSupply).
+  // I.3: MRN inherits ERC20Burnable to allow the 70 / 30 split of the
+  // auction proceeds (build-auction.md 4.5): `mrn.burn(30 %)` requires
+  // a reduction of totalSupply, and an ERC-20 without `burn` cannot
+  // do it without lying. The test checks both effects: the burner's
+  // balance drops AND totalSupply drops, which distinguishes
+  // ERC20Burnable from a simple transfer to 0x...dEaD (which does not touch
+  // totalSupply).
   function test_burnReducesTotalSupply() public {
     uint256 burnAmount = 1000 * 10 ** 18;
     uint256 supplyBefore = mrn.totalSupply();

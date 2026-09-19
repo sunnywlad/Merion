@@ -12,126 +12,126 @@ import {MockWrappedBTC} from "../contracts/MockWrappedBTC.sol";
 import {Auction} from "../contracts/Auction.sol";
 
 // ---------------------------------------------------------------------------
-// I.6 / I4 — invariant Foundry : le MRN detenu par l'Auction couvre en
-// permanence ses trois passifs.
+// I.6 / I4: Foundry invariant: the MRN held by the Auction covers its
+// three liabilities at all times.
 //
 //   mrn.balanceOf(address(auction)) == sumRefunds + pendingAmount + highBid
-//                                      + deadMrn   (compteur du handler)
+//                                      + deadMrn   (handler counter)
 //
-// Le passif de l'Auction se lit en trois postes, tous on-chain :
-//   - `sumRefunds`     : la somme des `refunds[a]` credites et pas encore
-//                        tires, recomputee a chaque check sur le jeu FIXE
-//                        d'acteurs du handler (aucun accumulateur fantome) ;
-//   - `pendingAmount`  : le montant d'un mandat gagne mais pas encore regle,
-//                        capture par la reinitialisation par comparaison de
-//                        `placeBid` ou par `settle()` ;
-//   - `highBid`        : la mise en tete de l'enchere en cours.
+// The Auction's liability reads as three items, all on-chain:
+//   - `sumRefunds`     : the sum of the `refunds[a]` credited and not yet
+//                        pulled, recomputed at each check over the FIXED set
+//                        of handler actors (no ghost accumulator);
+//   - `pendingAmount`  : the amount of a won mandate not yet settled,
+//                        captured by the compare-based reset in
+//                        `placeBid` or by `settle()`;
+//   - `highBid`        : the leading bid of the current auction.
 //
-// L'assertion est une EGALITE EXACTE : `held == owed + deadMrn`. Le solde MRN
-// de l'Auction depasse son passif on-chain d'un poste unique et mesurable.
-// AUDIT F1 : un mandat capture par une reinitialisation `placeBid` dont
-// l'epoch a deja tourne est desormais REGLABLE — `_settle` detecte l'epoch
-// perimee, credite integralement `refunds[pendingBidder]` et purge le slot,
-// la ou il revertait `EpochAlreadyStarted` a jamais. Ce MRN-la n'est donc
-// plus mort : il figure dans `pendingAmount` avant le reglement et dans
-// `refunds` apres, le passif on-chain le couvre des deux cotes. Le poste
-// residuel est ailleurs : quand une SECONDE reinitialisation ecrase
-// `pendingAmount` avec la mise de l'enchere suivante sans sortir l'ancienne
-// (`Auction.sol` placeBid (1) : la capture `pendingEpoch = sellingEpoch;
-// pendingAmount = highBid;` est inconditionnelle des lors que `highBidder !=
-// address(0)` au reset), le MRN de l'ancien pending reste immobilise dans
-// l'Auction sans obligation en face. Le handler ACCUMULE exactement ces
-// montants ecrases dans `deadMrn`, un par un, a l'instant ou la
-// reinitialisation les rend intracables (la capture ecrase aussi
-// `pendingBidder`, donc plus personne ne peut reclamer l'ancien montant :
-// c'est ce que le correctif F1 ne repare PAS, et que ce compteur mesure).
-// `owed + deadMrn` couvre alors la totalite du solde au wei pres, et
-// l'egalite devient discriminante : une
-// mutation cote passif (retirer un `refunds[x] +=`, un `pendingAmount =`)
-// casse `held == owed + deadMrn` la ou un `>=` a marge croissante l'aurait
-// absorbee. `deadMrn` ne compte QUE du MRN reellement fige : la part 30/70 de
-// l'ancien pending n'a jamais ete extraite (un `_settle` sur une epoch
-// perimee ne brule rien et ne verse aucun loyer) et son beneficiaire a ete
-// efface du slot par la capture suivante. Aucun MRN encore reglable ou
-// remboursable n'y entre.
+// The assertion is an EXACT EQUALITY: `held == owed + deadMrn`. The Auction's
+// MRN balance exceeds its on-chain liability by a single measurable item.
+// AUDIT F1: a mandate captured by a `placeBid` reset whose
+// epoch has already rolled over is now SETTLEABLE: `_settle` detects the
+// stale epoch, credits `refunds[pendingBidder]` in full and purges the slot,
+// where it used to revert `EpochAlreadyStarted` forever. That MRN is
+// no longer dead: it sits in `pendingAmount` before settlement and in
+// `refunds` after, the on-chain liability covers it on both sides. The
+// residual item is elsewhere: when a SECOND reset overwrites
+// `pendingAmount` with the next auction's bid without paying out the old one
+// (`Auction.sol` placeBid (1): the capture `pendingEpoch = sellingEpoch;
+// pendingAmount = highBid;` is unconditional as soon as `highBidder !=
+// address(0)` at reset), the old pending's MRN stays locked
+// in the Auction with no matching obligation. The handler ACCUMULATES exactly these
+// overwritten amounts in `deadMrn`, one by one, at the moment
+// the reset makes them untraceable (the capture also overwrites
+// `pendingBidder`, so nobody can claim the old amount any more:
+// this is what the F1 fix does NOT repair, and what this counter measures).
+// `owed + deadMrn` then covers the whole balance to the wei,
+// and the equality becomes discriminating: a
+// liability-side mutation (removing a `refunds[x] +=`, a `pendingAmount =`)
+// breaks `held == owed + deadMrn` where a `>=` with a growing margin would have
+// absorbed it. `deadMrn` counts ONLY MRN really frozen: the 30/70 split of
+// the old pending was never extracted (a `_settle` on a
+// stale epoch burns nothing and pays no rent) and its beneficiary was
+// erased from the slot by the next capture. No MRN still settleable or
+// refundable enters it.
 //
-// DEVIATION consignee (cf. brief I.6 et la fiche I.6-fuzzing-invariants) :
-// la fiche loge tout le Half B dans `Pool.invariant.t.sol`. I4 a son propre
-// handler (`placeBid` / `settle` / `withdrawRefund` / `warp`) et sa propre
-// cible (`address(auction)` comme sujet de l'invariant, `address(handler)`
-// comme `targetContract`) ; un fichier separe `Auction.invariant.t.sol` est
-// plus propre qu'un fichier nomme `Pool` qui porterait les deux.
+// RECORDED DEVIATION (see brief I.6 and sheet I.6-fuzzing-invariants):
+// the sheet houses all of Half B in `Pool.invariant.t.sol`. I4 has its own
+// handler (`placeBid` / `settle` / `withdrawRefund` / `warp`) and its own
+// target (`address(auction)` as the subject of the invariant, `address(handler)`
+// as `targetContract`); a separate `Auction.invariant.t.sol` file is
+// cleaner than a file named `Pool` carrying both.
 //
-// failOnRevert = true, NON NEGOCIABLE. Fichier neuf : chaque wrapper `bound()`
-// ses arguments dans un domaine ou l'appel reussit, ou enveloppe le revert
-// LEGITIME dans un `try/catch` qui n'avale QUE des selecteurs NOMMES et
-// documentes (jamais de `catch` nu, jamais `Panic`, jamais
-// `ERC20InsufficientAllowance` : l'`approve` max est pose au constructeur du
-// handler). La config est posee en commentaire `forge-config:` local sur
-// l'invariant, faute de `foundry.toml` dans le projet.
+// failOnRevert = true, NON-NEGOTIABLE. New file: each wrapper `bound()`s
+// its arguments into a domain where the call succeeds, or wraps the LEGITIMATE
+// revert in a `try/catch` that swallows ONLY NAMED and documented selectors
+// (never a bare `catch`, never `Panic`, never
+// `ERC20InsufficientAllowance`: the max `approve` is set in the handler's
+// constructor). The config is set in a local `forge-config:` comment
+// on the invariant, the project having no `foundry.toml`.
 //
-// SELECTEURS AVALES (revert attendu, pas un bug masque) :
-//   placeBidWrapper     : Auction.WindowClosed        — la fenetre d'enchere
-//     (900 s apres le debut de l'epoch vendue) est fermee. CODE MORT EN
-//     CAMPAGNE : le recalage de fenetre en tete de `placeBidWrapper` (voir la
-//     DEVIATION documentee la-bas) precede TOUJOURS le calcul du seuil et
-//     l'appel `placeBid`, et il avance le temps jusqu'a la prochaine
-//     ouverture des que la fenetre courante est fermee. Aucun chemin du
-//     handler ne referme la fenetre entre ce recalage et l'appel : le fuzzer
-//     ne peut donc pas atteindre `WindowClosed`, et `windowClosedCatches`
-//     reste structurellement 0 (verifie sur executions repetees). Le `catch`
-//     est conserve UNIQUEMENT comme garde defensive : si un futur changement
-//     retirait ou deplacait le recalage, une mise hors fenetre redeviendrait
-//     possible et ce revert legitime ne doit pas casser la campagne.
-//     `WindowClosed` reste couvert positivement par `Auction.test.ts` I] C).
-//   settleWrapper       : Auction.NoBidToSettle       — aucun mandat en
-//     attente et aucune enchere courante a capturer (slot vide, degradation
-//     R7) ; c'est l'idempotence documentee de `settle`.
-//   settleWrapper       : Auction.WindowStillOpen     — AUDIT F3. La
-//     capture d'une enchere VIVE exige desormais que la fenetre de mise
-//     du mandat vendu soit fermee (`block.timestamp >=
-//     startOfEpoch(sellingEpoch - 1) + auctionWindow`). Le fuzzer appelle
-//     `settle` a des instants quelconques, dont beaucoup tombent dans la
-//     fenetre : c'est un revert LEGITIME, la degradation attendue d'un
-//     bot qui regle trop tot. Le chemin de reglement d'un `pendingEpoch`
-//     deja capture n'est PAS soumis a cette garde.
-//   settleWrapper       : Pool.EpochAlreadyStarted    — CODE MORT depuis
-//     l'AUDIT F1. `_settle` intercepte lui-meme `pendingEpoch <=
-//     currentEpoch()` et rembourse au lieu d'appeler `setManager` ; et sur
-//     le chemin nominal `pendingEpoch == sellingEpoch == currentEpoch() +
-//     1`, strictement futur. Le `catch` est conserve comme garde
-//     defensive : si un futur changement retirait la branche perimee de
-//     `_settle`, ce revert redeviendrait atteignable et ne doit pas
-//     casser la campagne.
-//   settleWrapper       : Pool.ManagerAlreadySet      — CODE MORT, pour
-//     DEUX raisons distinctes qu'il faut tenir ensemble. (1) AUDIT F3 :
-//     une double nomination exigeait un second `settle` sur la MEME
-//     `sellingEpoch` apres de nouvelles mises ; or `settle` n'est accepte
-//     qu'une fois la fenetre fermee, et `placeBid` est refuse des ce meme
-//     instant (`WindowClosed`), donc aucune mise ne peut plus tomber sur
-//     une epoch deja reglee, les deux phases sont disjointes. (2) F3 ne
-//     suffit PAS a lui seul : une epoch strictement future peut avoir ete
-//     pourvue par la voie d'amorcage de l'owner, que F6 borne a
-//     `currentEpoch() + 1` sans la lui interdire. C'est `_settle` qui
-//     ferme ce second chemin, en traitant un `pendingEpoch` deja pourvu
-//     comme un mandat perime : remboursement et purge, jamais d'appel a
-//     `setManager`. `catch` defensif, meme raison que ci-dessus ; la
-//     garde du Pool reste couverte positivement par
-//     test/Pool.manager.test.ts, qui l'atteint par la voie owner en
-//     appelant `setManager` deux fois sur la meme epoch ; et le
-//     remboursement qui la rend inatteignable depuis l'enchere est
-//     epingle par AuctionAlreadyNominatedMandateTest
-//     (test/Auction.security.t.sol) et par AuctionManagerCouplingTest
-//     (contracts/Auction.t.sol), qui n'attendent plus de revert.
-//   withdrawRefundWrapper : Auction.NoBidToRefund     — l'acteur n'a aucun
-//     refund credite. Cas nominal d'un pull-only sur un registre vide.
+// SWALLOWED SELECTORS (expected revert, not a masked bug):
+//   placeBidWrapper     : Auction.WindowClosed        : the bid window
+//     (900 s after the start of the sold epoch) is closed. DEAD CODE IN
+//     CAMPAIGN: the window realignment at the top of `placeBidWrapper` (see the
+//     DEVIATION documented there) ALWAYS precedes the threshold computation and
+//     the `placeBid` call, and it advances time to the next
+//     opening as soon as the current window is closed. No handler path
+//     closes the window again between this realignment and the call: the fuzzer
+//     therefore cannot reach `WindowClosed`, and `windowClosedCatches`
+//     stays structurally 0 (verified over repeated runs). The `catch`
+//     is kept ONLY as a defensive guard: if a future change
+//     removed or moved the realignment, an out-of-window bid would become
+//     possible again and this legitimate revert must not break the campaign.
+//     `WindowClosed` stays positively covered by `Auction.test.ts` I] C).
+//   settleWrapper       : Auction.NoBidToSettle       : no mandate
+//     pending and no current auction to capture (empty slot, R7
+//     degradation); this is the documented idempotence of `settle`.
+//   settleWrapper       : Auction.WindowStillOpen     : AUDIT F3. The
+//     capture of a LIVE auction now requires the bid window
+//     of the sold mandate to be closed (`block.timestamp >=
+//     startOfEpoch(sellingEpoch - 1) + auctionWindow`). The fuzzer calls
+//     `settle` at arbitrary instants, many of which fall inside the
+//     window: this is a LEGITIMATE revert, the expected degradation of a
+//     bot that settles too early. The settlement path of an already
+//     captured `pendingEpoch` is NOT subject to this guard.
+//   settleWrapper       : Pool.EpochAlreadyStarted    : DEAD CODE since
+//     AUDIT F1. `_settle` itself intercepts `pendingEpoch <=
+//     currentEpoch()` and refunds instead of calling `setManager`; and on
+//     the nominal path `pendingEpoch == sellingEpoch == currentEpoch() +
+//     1`, strictly future. The `catch` is kept as a defensive
+//     guard: if a future change removed the stale branch of
+//     `_settle`, this revert would become reachable again and must not
+//     break the campaign.
+//   settleWrapper       : Pool.ManagerAlreadySet      : DEAD CODE, for
+//     TWO distinct reasons to hold together. (1) AUDIT F3:
+//     a double nomination required a second `settle` on the SAME
+//     `sellingEpoch` after new bids; but `settle` is only accepted
+//     once the window is closed, and `placeBid` is refused from that same
+//     instant (`WindowClosed`), so no bid can land any more on
+//     an already settled epoch, the two phases are disjoint. (2) F3 is not
+//     enough ON ITS OWN: a strictly future epoch may have been
+//     filled by the owner's seeding route, which F6 bounds to
+//     `currentEpoch() + 1` without forbidding it. It is `_settle` that
+//     closes this second path, treating an already filled `pendingEpoch`
+//     as a stale mandate: refund and purge, never a call to
+//     `setManager`. Defensive `catch`, same reason as above; the
+//     Pool guard stays positively covered by
+//     test/Pool.manager.test.ts, which reaches it via the owner route by
+//     calling `setManager` twice on the same epoch; and the
+//     refund that makes it unreachable from the auction is
+//     pinned by AuctionAlreadyNominatedMandateTest
+//     (test/Auction.security.t.sol) and by AuctionManagerCouplingTest
+//     (contracts/Auction.t.sol), which no longer expect a revert.
+//   withdrawRefundWrapper : Auction.NoBidToRefund     : the actor has no
+//     refund credited. Nominal case of a pull-only on an empty registry.
 //
-// `warpWrapper` : `vm.warp` n'est la transaction d'aucun acteur, mais le
-// temps n'est pas un etat fabrique, c'est une dimension. C'est le seul moyen
-// de faire tourner les epochs et d'exercer la reinitialisation par
-// comparaison (close -> open) et la capture `pendingEpoch` / `pendingAmount`
-// qui est le coeur du risque de double-comptage. Admis et documente pour un
-// handler d'invariant.
+// `warpWrapper`: `vm.warp` is no actor's transaction, but
+// time is not a fabricated state, it is a dimension. It is the only way
+// to roll the epochs and exercise the compare-based reset
+// (close -> open) and the `pendingEpoch` / `pendingAmount` capture
+// which is the heart of the double-counting risk. Allowed and documented for an
+// invariant handler.
 // ---------------------------------------------------------------------------
 
 contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
@@ -140,35 +140,35 @@ contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
   uint256 public immutable epochDuration;
   uint256 public immutable genesis;
 
-  // Jeu d'acteurs FIXE et BORNE. EOA sans code, distincts des contrats
-  // deployes (adresses hautes). Finances par le test juste apres la
-  // construction (le MRN pre-mint du deployeur ne peut pas etre pousse dans
-  // une adresse pas encore deployee) ; leur `approve` max vers l'Auction est
-  // pose ici, au constructeur.
+  // FIXED and BOUNDED set of actors. EOAs without code, distinct from the
+  // deployed contracts (high addresses). Funded by the test right after
+  // construction (the deployer's pre-minted MRN cannot be pushed into
+  // an address not yet deployed); their max `approve` to the Auction is
+  // set here, in the constructor.
   address[4] public actors;
 
-  // Plafond de mise impose au handler (pas au contrat). Sans warp entre deux
-  // appels, une salve de `placeBid` fait croitre `highBid` de +10 % a chaque
-  // fois (HIGH_BID_BPS) : geometrique, elle exploserait le financement des
-  // acteurs et ferait reverter `safeTransferFrom` en
-  // `ERC20InsufficientBalance`, hors de la liste des selecteurs avales.
-  // Au-dela de ce plafond le wrapper passe son tour ; la fenetre finit par se
-  // fermer et la reinitialisation ramene `highBid` a zero. Le financement par
-  // acteur (ACTOR_FUNDING) est choisi tres au-dessus de la somme geometrique
-  // possible jusqu'a ce plafond.
+  // Bid cap imposed on the handler (not on the contract). Without a warp between two
+  // calls, a burst of `placeBid` grows `highBid` by +10 % each
+  // time (HIGH_BID_BPS): geometric, it would blow up the actors'
+  // funding and make `safeTransferFrom` revert with
+  // `ERC20InsufficientBalance`, outside the list of swallowed selectors.
+  // Beyond this cap the wrapper skips its turn; the window ends up
+  // closing and the reset brings `highBid` back to zero. The funding per
+  // actor (ACTOR_FUNDING) is chosen far above the geometric sum
+  // possible up to this cap.
   uint256 internal constant MAX_BID = 1e22;
   uint256 internal constant BID_SPREAD = 100e18;
 
-  // Compteurs de couverture, exposes au runner via afterInvariant() et
-  // asserts par les tests deterministes de fin de fichier.
+  // Coverage counters, exposed to the runner via afterInvariant() and
+  // asserted by the deterministic tests at the end of the file.
   uint256 public placeBidsOk;
   uint256 public windowClosedCatches;
   uint256 public settlesOk;
   uint256 public noBidToSettleCatches;
   uint256 public epochAlreadyStartedCatches;
   uint256 public managerAlreadySetCatches;
-  // AUDIT F3 : nouveau revert legitime sur `settle` (fenetre de mise
-  // encore ouverte). Voir la liste des selecteurs avales en entete.
+  // AUDIT F3: new legitimate revert on `settle` (bid window
+  // still open). See the list of swallowed selectors in the header.
   uint256 public windowStillOpenCatches;
   uint256 public withdrawsOk;
   uint256 public noBidToRefundCatches;
@@ -177,11 +177,11 @@ contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
   uint256 public bidsSkippedHighFloor;
   uint256 public bidsSkippedFunding;
 
-  // MRN mort : la somme des `pendingAmount` non nuls qu'une reinitialisation
-  // `placeBid` a ecrases sans les sortir du solde (voir entete de fichier).
-  // Chaque montant ecrase etait deja non reglable (epoch <= currentEpoch()) et
-  // sa part 30/70 n'a jamais bouge. `held == sumRefunds + pendingAmount +
-  // highBid + deadMrn` au wei pres sur toute la campagne.
+  // Dead MRN: the sum of the non-zero `pendingAmount`s that a `placeBid`
+  // reset overwrote without taking them out of the balance (see file header).
+  // Each overwritten amount was already unsettleable (epoch <= currentEpoch()) and
+  // its 30/70 split never moved. `held == sumRefunds + pendingAmount +
+  // highBid + deadMrn` to the wei over the whole campaign.
   uint256 public deadMrn;
 
   constructor(Auction _auction, MRN _mrn) {
@@ -201,8 +201,8 @@ contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
     }
   }
 
-  // Somme relue du passif "refunds" sur le jeu FIXE d'acteurs. `view`, pas
-  // d'accumulateur : l'etat est relu a chaque check.
+  // Re-read sum of the "refunds" liability over the FIXED set of actors. `view`, no
+  // accumulator: the state is re-read at each check.
   function sumRefunds() external view returns (uint256 total) {
     for (uint256 i; i < 4; i++) {
       total += auction.refunds(actors[i]);
@@ -228,46 +228,46 @@ contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
   function placeBidWrapper(uint256 actorSeed, uint256 amountSeed) external {
     address actor = actors[bound(actorSeed, 0, 3)];
 
-    // DEVIATION assumee (hors des cinq durcissements du brief, requise pour que
-    // la garde de vacuite d'`afterInvariant()` soit saine). La fenetre
-    // d'enchere ne couvre que `auctionWindow` secondes sur `epochDuration`
-    // (900 sur 14400, 6,25 %). `warpWrapper` promene le temps librement ; a
-    // `depth: 250` un run entier peut ne jamais retomber dans une fenetre, et
-    // toutes ses mises reverteraient `WindowClosed` (attrape). `afterInvariant()`
-    // s'executant PAR RUN avec remise a zero des compteurs entre runs (verifie),
-    // ce run vacue ferait tomber `assertGt(placeBidsOk, 0)` a tort. Sans ce
-    // recalage, les briefs §1 (assert de vacuite) et §4 (`runs:64/depth:250`)
-    // sont incompatibles. On avance donc jusqu'a la prochaine ouverture de
-    // fenetre quand la fenetre courante est fermee ; `warpWrapper` garde tout
-    // son role (rotation d'epoch aleatoire, chemins `EpochAlreadyStarted` /
-    // slot perime). Ce recalage precede TOUJOURS le calcul du seuil et l'appel
-    // `placeBid`, et aucun chemin du handler ne referme la fenetre entre les
-    // deux : le `catch WindowClosed` plus bas est donc du CODE MORT en
-    // campagne, `windowClosedCatches` reste structurellement 0. Il n'est
-    // conserve que comme garde defensive si un futur changement retirait ou
-    // deplacait ce recalage (cf. entete de fichier). `WindowClosed` est
-    // couvert positivement par `Auction.test.ts` I] C).
-    // La borne haute de fenetre est `startOfEpoch(currentEpoch()) +
-    // auctionWindow`, que `sellingEpoch` soit a jour ou perime (dans les deux
-    // cas `sellingEpoch - 1 == currentEpoch()` apres reinitialisation).
+    // ASSUMED DEVIATION (outside the brief's five hardenings, required for
+    // the emptiness guard of `afterInvariant()` to be sound). The bid window
+    // only covers `auctionWindow` seconds out of `epochDuration`
+    // (900 out of 14400, 6.25 %). `warpWrapper` roams time freely; at
+    // `depth: 250` an entire run may never land in a window again, and
+    // all its bids would revert `WindowClosed` (caught). `afterInvariant()`
+    // running PER RUN with counters reset between runs (verified),
+    // this empty run would wrongly fail `assertGt(placeBidsOk, 0)`. Without this
+    // realignment, briefs §1 (emptiness assert) and §4 (`runs:64/depth:250`)
+    // are incompatible. So we advance to the next window opening
+    // when the current window is closed; `warpWrapper` keeps all
+    // its role (random epoch rotation, `EpochAlreadyStarted` /
+    // stale-slot paths). This realignment ALWAYS precedes the threshold computation and the
+    // `placeBid` call, and no handler path closes the window again between the
+    // two: the `catch WindowClosed` below is therefore DEAD CODE in
+    // campaign, `windowClosedCatches` stays structurally 0. It is only
+    // kept as a defensive guard if a future change removed or
+    // moved this realignment (see file header). `WindowClosed` is
+    // positively covered by `Auction.test.ts` I] C).
+    // The upper window bound is `startOfEpoch(currentEpoch()) +
+    // auctionWindow`, whether `sellingEpoch` is current or stale (in both
+    // cases `sellingEpoch - 1 == currentEpoch()` after reset).
     uint256 windowCloses =
       genesis + auction.currentEpoch() * epochDuration + auction.auctionWindow();
     if (block.timestamp >= windowCloses) {
       vm.warp(genesis + (auction.currentEpoch() + 1) * epochDuration);
     }
 
-    // Etat pending AVANT l'appel : sert a alimenter `deadMrn` si cette mise
-    // declenche une reinitialisation qui ecrase un pending non nul (voir plus
-    // bas et l'entete de fichier).
+    // Pending state BEFORE the call: feeds `deadMrn` if this bid
+    // triggers a reset that overwrites a non-zero pending (see below
+    // and the file header).
     uint256 pendingBefore = auction.pendingAmount();
 
-    // Reproduit l'ordre de `placeBid` : etape (1) reinitialisation par
-    // comparaison PUIS etape (3) seuil. Si l'enchere va se reinitialiser au
-    // debut du prochain `placeBid` (`sellingEpoch != currentEpoch() + 1`),
-    // le `highBid` herite est mis a zero avant le calcul du seuil, donc le
-    // seuil effectif retombe a `minOpeningBid` quel que soit l'ancien
-    // `highBid`. On calcule le seuil EXACT ainsi : `amount >= min` par
-    // construction, jamais de `BidTooLow`.
+    // Reproduces the order of `placeBid`: step (1) compare-based reset
+    // THEN step (3) threshold. If the auction is going to reset at the
+    // start of the next `placeBid` (`sellingEpoch != currentEpoch() + 1`),
+    // the inherited `highBid` is zeroed before the threshold computation, so the
+    // effective threshold falls back to `minOpeningBid` whatever the old
+    // `highBid`. We compute the EXACT threshold this way: `amount >= min` by
+    // construction, never `BidTooLow`.
     bool willReset = auction.sellingEpoch() != auction.currentEpoch() + 1;
     uint256 effHighBid = willReset ? 0 : auction.highBid();
     uint256 floorBid = (effHighBid * auction.HIGH_BID_BPS()) / auction.BPS_DEN();
@@ -280,32 +280,32 @@ contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
 
     uint256 amount = bound(amountSeed, minBid, minBid + BID_SPREAD);
 
-    // Borne de solde. Le financement des acteurs est strictement non
-    // croissant (la mise gagnante est brulee a 30 % et streamee a 70 %, elle
-    // ne revient jamais), une longue salve l'epuise et `safeTransferFrom`
-    // reverterait `ERC20InsufficientBalance`, hors de la liste des selecteurs
-    // avales. On saute la mise EN AMONT : aucun revert n'est absorbe, aucun
-    // selecteur nouveau n'est ajoute au `catch`.
+    // Balance bound. The actors' funding is strictly non-
+    // increasing (the winning bid is burned at 30 % and streamed at 70 %, it
+    // never comes back), a long burst exhausts it and `safeTransferFrom`
+    // would revert `ERC20InsufficientBalance`, outside the list of swallowed
+    // selectors. We skip the bid UPSTREAM: no revert is absorbed, no
+    // new selector is added to the `catch`.
     if (mrn.balanceOf(actor) < amount) {
       bidsSkippedFunding++;
       return;
     }
 
-    // Cette mise, si elle passe, va declencher une reinitialisation
-    // close -> open qui CAPTURE un `highBid` non nul dans `pendingAmount`.
+    // This bid, if it goes through, will trigger a close -> open
+    // reset that CAPTURES a non-zero `highBid` into `pendingAmount`.
     bool resetCarrying = willReset && auction.highBidder() != address(0);
 
     vm.prank(actor);
     try auction.placeBid(amount) {
       placeBidsOk++;
       if (resetCarrying) resetsObserved++;
-      // `Auction.sol` placeBid (1) : la reinitialisation vient d'ecraser
-      // `pendingAmount` par `highBid` (capture INCONDITIONNELLE tant que
-      // `highBidder != address(0)`, ce que `resetCarrying` reproduit). Si
-      // l'ancien `pendingAmount` etait non nul, il n'a PAS ete sorti du solde
-      // et son epoch avait deja tourne (jamais reglable) : c'est du MRN mort.
-      // Un `settle()` reussi avant ce point aurait remis `pendingBefore` a 0,
-      // donc le garde `pendingBefore != 0` suffit a ne compter que du fige.
+      // `Auction.sol` placeBid (1): the reset just overwrote
+      // `pendingAmount` with `highBid` (UNCONDITIONAL capture as long as
+      // `highBidder != address(0)`, which `resetCarrying` reproduces). If the
+      // old `pendingAmount` was non-zero, it was NOT taken out of the balance
+      // and its epoch had already rolled over (never settleable): it is dead MRN.
+      // A successful `settle()` before this point would have reset `pendingBefore` to 0,
+      // so the `pendingBefore != 0` guard suffices to count only frozen MRN.
       if (resetCarrying && pendingBefore != 0) deadMrn += pendingBefore;
     } catch (bytes memory reason) {
       if (_selector(reason) == Auction.WindowClosed.selector) {
@@ -362,7 +362,7 @@ contract AuctionHandler is CommonBase, StdUtils, StdAssertions {
   }
 
   // -------------------------------------------------------------------------
-  // warpWrapper — fait tourner les epochs (voir entete de fichier)
+  // warpWrapper: rolls the epochs (see file header)
   // -------------------------------------------------------------------------
   function warpWrapper(uint256 dtSeed) external {
     uint256 dt = bound(dtSeed, 1, 2 * epochDuration);
@@ -380,7 +380,7 @@ contract AuctionInvariantTest is Test {
   Auction internal auction;
   AuctionHandler internal handler;
 
-  // Parametres figes sur les valeurs de production (cf. AuctionTestBase).
+  // Parameters frozen at the production values (see AuctionTestBase).
   uint256 internal constant AUCTION_WINDOW = 900;
   uint256 internal constant MAX_EXTENSION = 0;
   uint256 internal constant BID_SILENCE = 60;
@@ -408,10 +408,10 @@ contract AuctionInvariantTest is Test {
     );
     pool.setAuction(address(auction));
 
-    // Amorcage du pool : `_settle` appelle `pool.notifyRent`, qui n'entre
-    // dans son chemin nominal (re-base du stream de loyer) que si
-    // `totalSupply() > MINIMUM_LIQUIDITY`. Un seul `addLiquidity` a montants
-    // egaux suffit : reserves [1000e8, 1000e8, 1000e8], totalSupply 3000e8.
+    // Pool seeding: `_settle` calls `pool.notifyRent`, which only enters
+    // its nominal path (rent stream re-base) if
+    // `totalSupply() > MINIMUM_LIQUIDITY`. A single `addLiquidity` with equal
+    // amounts is enough: reserves [1000e8, 1000e8, 1000e8], totalSupply 3000e8.
     wbtc.mint(address(this), SEED_PER_LEG);
     cbbtc.mint(address(this), SEED_PER_LEG);
     lbtc.mint(address(this), SEED_PER_LEG);
@@ -422,12 +422,12 @@ contract AuctionInvariantTest is Test {
 
     handler = new AuctionHandler(auction, mrn);
 
-    // Financement des acteurs. Pousse par le deployeur MRN APRES la
-    // construction du handler : le MRN pre-mint ne peut pas etre transfere
-    // vers une adresse pas encore deployee, donc l'`approve` seul (qui ne
-    // deplace rien) tient dans le constructeur, le `transfer` reste ici.
-    // Aucun `deal` / `vm.store` sur le solde MRN : on teste la comptabilite
-    // reelle.
+    // Funding of the actors. Pushed by the MRN deployer AFTER the
+    // handler is constructed: the pre-minted MRN cannot be transferred
+    // to an address not yet deployed, so the `approve` alone (which moves
+    // nothing) fits in the constructor, the `transfer` stays here.
+    // No `deal` / `vm.store` on the MRN balance: we test the real
+    // accounting.
     for (uint256 i; i < 4; i++) {
       mrn.transfer(handler.actors(i), ACTOR_FUNDING);
     }
@@ -447,61 +447,61 @@ contract AuctionInvariantTest is Test {
   function invariant_mrnCoversObligations() public view {
     uint256 held = mrn.balanceOf(address(auction));
     uint256 owed = handler.sumRefunds() + auction.pendingAmount() + auction.highBid();
-    // EGALITE EXACTE, pas un `>=` : `deadMrn` capture le seul poste par lequel
-    // `held` depasse le passif on-chain (pending ecrase par une seconde
-    // reinitialisation, voir entete). La marge d'un `>=` croissait de facon
-    // monotone et absorbait une sous-creance de `refunds` ; `==` la mord.
+    // EXACT EQUALITY, not a `>=`: `deadMrn` captures the only item by which
+    // `held` exceeds the on-chain liability (pending overwritten by a second
+    // reset, see header). The margin of a `>=` grew
+    // monotonically and absorbed an under-claim on `refunds`; `==` bites it.
     assertEq(held, owed + handler.deadMrn());
   }
 
-  // Garde de vacuite de campagne. `afterInvariant()` s'execute UNE FOIS PAR RUN
-  // sous le runner EDR de Hardhat 3, avec remise a zero des compteurs du
-  // handler entre runs (verifie : les compteurs somment a `depth` exactement,
-  // identiques a `runs: 8` et `runs: 64`). Son echec fait echouer le test ;
-  // les `console.log`, eux, sont invisibles sous ce runner.
+  // Campaign emptiness guard. `afterInvariant()` runs ONCE PER RUN
+  // under the Hardhat 3 EDR runner, with the handler counters reset
+  // between runs (verified: the counters sum to `depth` exactly,
+  // identical at `runs: 8` and `runs: 64`). Its failure fails the test;
+  // the `console.log`s, for their part, are invisible under this runner.
   //
-  // Le trou que cette assert ferme : si `minBid > MAX_BID` des le premier
-  // appel (ou toute autre rupture structurelle), aucune mise ne passe, `held
-  // == owed == 0`, et un `assertGe(0, 0)` decoratif resterait vert sur toute
-  // la campagne sans rien prouver. Un seul chemin sensible est exige dans
-  // CHAQUE run, seuil `> 0` (jamais `>= 0`) :
-  //   - `placeBidsOk`     : garanti — le premier `placeBidWrapper` d'un run
-  //     reussit toujours (acteur finance, `minBid == minOpeningBid`, fenetre
-  //     forcee ouverte par le recalage). C'est l'assert qui mord sur la
-  //     vacuite `minBid > MAX_BID` : dans ce cas `placeBidsOk` reste 0 partout.
+  // The hole this assert closes: if `minBid > MAX_BID` from the first
+  // call (or any other structural break), no bid goes through, `held
+  // == owed == 0`, and a decorative `assertGe(0, 0)` would stay green over the whole
+  // campaign while proving nothing. A single sensitive path is required in
+  // EACH run, threshold `> 0` (never `>= 0`):
+  //   - `placeBidsOk`     : guaranteed: the first `placeBidWrapper` of a run
+  //     always succeeds (funded actor, `minBid == minOpeningBid`, window
+  //     forced open by the realignment). This is the assert that bites on the
+  //     `minBid > MAX_BID` emptiness: in that case `placeBidsOk` stays 0 everywhere.
   //
-  // I.7 #13 : les deux autres asserts de la version precedente
-  // (`resetsObserved`, `withdrawsOk`) sont passes en deterministe. Ils
-  // dependent de l'ordre des tirages du fuzzer, et une graine
-  // malheureuse les laisse a zero sur 64 runs : le test rougit alors
-  // sans qu'aucun defaut reel n'existe. La couverture de ces deux
-  // chemins est assuree par les tests deterministes a la fin de ce
-  // fichier, qui les exercent explicitement :
+  // I.7 #13: the two other asserts of the previous version
+  // (`resetsObserved`, `withdrawsOk`) moved to deterministic. They
+  // depend on the order of the fuzzer's draws, and an unlucky seed
+  // leaves them at zero over 64 runs: the test then goes red
+  // with no real flaw. Coverage of these two
+  // paths is ensured by the deterministic tests at the end of this
+  // file, which exercise them explicitly:
   //   - `test_handlerReachesResetAndExpiredSettlePaths` : `resetsObserved >= 1`
   //   - `test_handlerReachesRefundAndWithdrawPaths`  : `withdrawsOk == 1`
-  // L'assertion structurelle au niveau run reste sur `placeBidsOk`, qui
-  // est l'indicateur de vacuite, et l'indicateur de reellement.
+  // The structural assertion at run level stays on `placeBidsOk`, which
+  // is the emptiness indicator, and the indicator of actual activity.
   //
-  // `settlesOk` (settle NOMINAL) n'est PAS asserte ici, et c'est structurel,
-  // pas un compromis de seuil. AUDIT F3 : un settle nominal exige desormais
-  // DEUX coincidences a l'instant de l'appel — `pendingEpoch == 0` (sinon
-  // on part sur le chemin du slot capture) et une fenetre de mise deja
-  // fermee mais une epoch pas encore tournee, soit une cible de
-  // `epochDuration - auctionWindow` secondes qu'il faut atteindre avec un
-  // slot vide. `warpWrapper` promene le temps librement : le fuzzer y tombe
-  // de facon dependante de la graine, jamais dans tous les runs.
+  // `settlesOk` (NOMINAL settle) is NOT asserted here, and that is structural,
+  // not a threshold compromise. AUDIT F3: a nominal settle now requires
+  // TWO coincidences at the instant of the call: `pendingEpoch == 0` (otherwise
+  // we take the captured-slot path) and a bid window already
+  // closed but an epoch not yet rolled over, i.e. a target of
+  // `epochDuration - auctionWindow` seconds that must be hit with an
+  // empty slot. `warpWrapper` roams time freely: the fuzzer lands there
+  // depending on the seed, never in every run.
   //
-  // AUDIT F1 : la raison invoquee ici auparavant n'est plus la bonne. Le
-  // slot pending n'est plus un cul-de-sac — `_settle` sait vider un mandat
-  // perime en remboursant son enchérisseur — mais la conclusion sur
-  // `settlesOk` tient, pour la raison de fenetre ci-dessus. Sa
-  // reachabilite est prouvee par
-  // `test_handlerReachesResetAndExpiredSettlePaths` et
-  // `test_aDoubleNominationIsStructurallyUnreachable`, qui asserts tous
-  // deux `settlesOk == 1`. DEVIATION vs brief §1 (qui en listait quatre),
-  // consignee au rapport.
+  // AUDIT F1: the reason invoked here previously is no longer the right one. The
+  // pending slot is no longer a dead end: `_settle` can empty a
+  // stale mandate by refunding its bidder, but the conclusion on
+  // `settlesOk` holds, for the window reason above. Its
+  // reachability is proven by
+  // `test_handlerReachesResetAndExpiredSettlePaths` and
+  // `test_aDoubleNominationIsStructurallyUnreachable`, which both assert
+  // `settlesOk == 1`. DEVIATION vs brief §1 (which listed four),
+  // recorded in the report.
   function afterInvariant() public view {
-    assertGt(handler.placeBidsOk(), 0, "campagne vacue : aucune mise passee");
+    assertGt(handler.placeBidsOk(), 0, "empty campaign: no bid went through");
 
     console.log("placeBidsOk           ", handler.placeBidsOk());
     console.log("windowClosedCatches   ", handler.windowClosedCatches());
@@ -520,79 +520,79 @@ contract AuctionInvariantTest is Test {
   }
 
   // -------------------------------------------------------------------------
-  // Tests deterministes de couverture : prouvent que chaque chemin sensible
-  // du handler est ATTEIGNABLE, independamment de la campagne de fuzz. Meme
-  // role que test_managerPathIsActiveAndConserves dans Pool.invariant.t.sol.
+  // Deterministic coverage tests: prove that each sensitive path
+  // of the handler is REACHABLE, independently of the fuzz campaign. Same
+  // role as test_managerPathIsActiveAndConserves in Pool.invariant.t.sol.
   // -------------------------------------------------------------------------
 
-  // close -> open : une enchere fermee laisse `highBid` en place, le premier
-  // `placeBid` de l'epoch suivant capture ce montant dans `pendingAmount`
-  // puis remet `highBid` a zero.
+  // close -> open: a closed auction leaves `highBid` in place, the first
+  // `placeBid` of the next epoch captures this amount into `pendingAmount`
+  // then resets `highBid` to zero.
   //
-  // AUDIT F1 + F3, deux changements dans ce test :
-  //   - le `warpWrapper(901)` avant le premier `settleWrapper` est
-  //     desormais EXIGE : `settle` refuse de capturer une enchere vive tant
-  //     que la fenetre de mise n'est pas fermee (`WindowStillOpen`). 901 s
-  //     est la premiere seconde apres `auctionWindow` (900 s), et
-  //     `bound(901, 1, 2 * epochDuration)` rend 901 tel quel.
-  //   - `settle` sur un pending perime ne revert plus
-  //     `EpochAlreadyStarted` : il rembourse integralement son
-  //     enchérisseur et purge le slot. C'est ce que le test epingle
-  //     maintenant, et c'est la propriete qui empeche l'enchere de mourir.
-  // L'invariant tient a chaque pas.
+  // AUDIT F1 + F3, two changes in this test:
+  //   - the `warpWrapper(901)` before the first `settleWrapper` is
+  //     now REQUIRED: `settle` refuses to capture a live auction as long
+  //     as the bid window is not closed (`WindowStillOpen`). 901 s
+  //     is the first second after `auctionWindow` (900 s), and
+  //     `bound(901, 1, 2 * epochDuration)` returns 901 as is.
+  //   - `settle` on a stale pending no longer reverts
+  //     `EpochAlreadyStarted`: it refunds its bidder
+  //     in full and purges the slot. This is what the test pins
+  //     now, and it is the property that keeps the auction from dying.
+  // The invariant holds at every step.
   function test_handlerReachesResetAndExpiredSettlePaths() public {
-    handler.placeBidWrapper(0, 0); // acteur 0 : mise plancher pour l'epoch 1
-    handler.warpWrapper(901); // ferme la fenetre de mise du mandat 1 (F3)
-    handler.settleWrapper(); // settle nominal : managerOf[1] = acteur 0
-    assertEq(handler.settlesOk(), 1, "un settle nominal doit passer");
+    handler.placeBidWrapper(0, 0); // actor 0: floor bid for epoch 1
+    handler.warpWrapper(901); // closes the bid window of mandate 1 (F3)
+    handler.settleWrapper(); // nominal settle: managerOf[1] = actor 0
+    assertEq(handler.settlesOk(), 1, "a nominal settle must go through");
     invariant_mrnCoversObligations();
 
-    handler.placeBidWrapper(1, 0); // acteur 1 : mise sur le mandat suivant
-    handler.warpWrapper(type(uint256).max); // +2 epochs : le mandat d'acteur 1 perime
-    handler.placeBidWrapper(2, 0); // reset close -> open, pending = mise acteur 1
-    assertGe(handler.resetsObserved(), 1, "une transition close->open doit etre observee");
+    handler.placeBidWrapper(1, 0); // actor 1: bid on the next mandate
+    handler.warpWrapper(type(uint256).max); // +2 epochs: actor 1's mandate goes stale
+    handler.placeBidWrapper(2, 0); // reset close -> open, pending = actor 1's bid
+    assertGe(handler.resetsObserved(), 1, "a close->open transition must be observed");
     invariant_mrnCoversObligations();
 
     uint256 pendingAmountBefore = auction.pendingAmount();
-    handler.settleWrapper(); // _settle -> branche perimee -> remboursement d'acteur 1
+    handler.settleWrapper(); // _settle -> stale branch -> refund to actor 1
 
     assertEq(
       auction.refunds(handler.actors(1)),
       pendingAmountBefore,
-      "F1 : le reglement d'un mandat perime doit rembourser integralement SON encherisseur"
+      "F1: settling a stale mandate must refund ITS bidder in full"
     );
     invariant_mrnCoversObligations();
   }
 
-  // AUDIT F3 : le chemin `ManagerAlreadySet` du handler est devenu
-  // structurellement INATTEIGNABLE, et ce test le prouve plutot que de
-  // l'affirmer. Une double nomination exigeait qu'une nouvelle mise tombe
-  // sur une `sellingEpoch` deja reglee. Or `settle` n'est accepte qu'a
-  // partir de `startOfEpoch(sellingEpoch - 1) + auctionWindow`, et
-  // `placeBid` est refuse a partir du MEME instant : apres un reglement,
-  // toute mise sur cette epoch heurte `WindowClosed`. Les deux phases sont
-  // disjointes, il n'y a donc plus de second `settle` a tenter. La garde
-  // `ManagerAlreadySet` du Pool reste couverte positivement par
-  // test/Pool.manager.test.ts, par la voie owner (deux `setManager` sur
-  // la meme epoch) : depuis l'AUDIT F1, aucun chemin de l'enchere ne
-  // l'atteint plus, `_settle` rembourse au lieu de nommer.
+  // AUDIT F3: the `ManagerAlreadySet` path of the handler has become
+  // structurally UNREACHABLE, and this test proves it rather than
+  // asserting it. A double nomination required a new bid to land
+  // on an already settled `sellingEpoch`. But `settle` is only accepted from
+  // `startOfEpoch(sellingEpoch - 1) + auctionWindow`, and
+  // `placeBid` is refused from the SAME instant: after a settlement,
+  // any bid on this epoch hits `WindowClosed`. The two phases are
+  // disjoint, so there is no second `settle` left to attempt. The Pool's
+  // `ManagerAlreadySet` guard stays positively covered by
+  // test/Pool.manager.test.ts, via the owner route (two `setManager` on
+  // the same epoch): since AUDIT F1, no auction path reaches it
+  // any more, `_settle` refunds instead of nominating.
   function test_aDoubleNominationIsStructurallyUnreachable() public {
-    handler.placeBidWrapper(0, 0); // acteur 0 : mise pour l'epoch 1
-    handler.warpWrapper(901); // ferme la fenetre de mise (F3)
-    handler.settleWrapper(); // settle nominal : managerOf[1] = acteur 0
-    assertEq(handler.settlesOk(), 1, "un settle nominal doit passer");
+    handler.placeBidWrapper(0, 0); // actor 0: bid for epoch 1
+    handler.warpWrapper(901); // closes the bid window (F3)
+    handler.settleWrapper(); // nominal settle: managerOf[1] = actor 0
+    assertEq(handler.settlesOk(), 1, "a nominal settle must go through");
 
-    // La mise qui aurait rouvert la porte. Aucun warp : `sellingEpoch`
-    // vaut encore l'epoch tout juste reglee.
+    // The bid that would have reopened the door. No warp: `sellingEpoch`
+    // still equals the epoch just settled.
     //
-    // Les deux lectures externes (`actors(1)`, `minOpeningBid()`) sont
-    // HISSEES avant les cheatcodes, et ce n'est pas cosmetique. Solidity
-    // evalue les arguments d'un appel AVANT l'appel lui-meme : ecrit
-    // `auction.placeBid(auction.minOpeningBid())`, le `staticcall` a
-    // `minOpeningBid()` devient le « prochain appel » que `vm.prank` et
-    // `vm.expectRevert` interceptent. Il ne revert pas, et le test echoue
-    // sur « next call did not revert as expected » sans avoir jamais
-    // atteint `placeBid`.
+    // The two external reads (`actors(1)`, `minOpeningBid()`) are
+    // HOISTED before the cheatcodes, and this is not cosmetic. Solidity
+    // evaluates a call's arguments BEFORE the call itself: written as
+    // `auction.placeBid(auction.minOpeningBid())`, the `staticcall` to
+    // `minOpeningBid()` becomes the "next call" that `vm.prank` and
+    // `vm.expectRevert` intercept. It does not revert, and the test fails
+    // on "next call did not revert as expected" without ever having
+    // reached `placeBid`.
     address bidder = handler.actors(1);
     uint256 openingBid = auction.minOpeningBid();
 
@@ -601,151 +601,151 @@ contract AuctionInvariantTest is Test {
     auction.placeBid(openingBid);
   }
 
-  // Un encherisseur depasse est CREDITE dans `refunds` (jamais pousse), puis
-  // tire son du par `withdrawRefund`. L'invariant couvre le refund tant qu'il
-  // est credite, et le solde suit exactement le tirage.
+  // An outbid bidder is CREDITED in `refunds` (never pushed), then
+  // pulls their due via `withdrawRefund`. The invariant covers the refund while it
+  // is credited, and the balance follows the withdrawal exactly.
   function test_handlerReachesRefundAndWithdrawPaths() public {
-    handler.placeBidWrapper(0, 0); // acteur 0 : mise plancher
-    handler.placeBidWrapper(1, type(uint256).max); // acteur 1 : surenchere -> acteur 0 credite
-    assertGt(handler.sumRefunds(), 0, "un encherisseur depasse doit etre credite");
+    handler.placeBidWrapper(0, 0); // actor 0: floor bid
+    handler.placeBidWrapper(1, type(uint256).max); // actor 1: overbid -> actor 0 credited
+    assertGt(handler.sumRefunds(), 0, "an outbid bidder must be credited");
     invariant_mrnCoversObligations();
 
-    handler.withdrawRefundWrapper(0); // acteur 0 tire son refund
-    assertEq(handler.withdrawsOk(), 1, "le tirage du refund doit passer");
-    assertEq(handler.sumRefunds(), 0, "refund a zero apres tirage");
+    handler.withdrawRefundWrapper(0); // actor 0 pulls their refund
+    assertEq(handler.withdrawsOk(), 1, "the refund withdrawal must go through");
+    assertEq(handler.sumRefunds(), 0, "refund at zero after withdrawal");
     invariant_mrnCoversObligations();
   }
 
-  // NoBidToSettle : slot vide, aucune enchere courante -> settle idempotent.
+  // NoBidToSettle: empty slot, no current auction -> idempotent settle.
   function test_handlerReachesNoBidToSettlePath() public {
-    handler.settleWrapper(); // aucune mise nulle part
-    assertGe(handler.noBidToSettleCatches(), 1, "settle sur slot vide doit reverter NoBidToSettle");
+    handler.settleWrapper(); // no bid anywhere
+    assertGe(handler.noBidToSettleCatches(), 1, "settle on an empty slot must revert NoBidToSettle");
 
-    handler.withdrawRefundWrapper(2); // acteur 2 sans refund credite
-    assertGe(handler.noBidToRefundCatches(), 1, "withdrawRefund sans credit doit reverter NoBidToRefund");
+    handler.withdrawRefundWrapper(2); // actor 2 with no refund credited
+    assertGe(handler.noBidToRefundCatches(), 1, "withdrawRefund without credit must revert NoBidToRefund");
     invariant_mrnCoversObligations();
   }
 
-  // Les TROIS termes du passif non nuls SIMULTANEMENT, avec `sumRefunds()`
-  // porte par DEUX entrees distinctes. Prouve que l'invariant n'est pas tenu
-  // par un etat ou deux termes sur trois sont a zero. Tous les `amountSeed`
-  // valent 0 : `bound(0, minBid, minBid + BID_SPREAD) == minBid`, les montants
-  // sont donc exactement le seuil, calculables a la main.
+  // The THREE liability terms non-zero SIMULTANEOUSLY, with `sumRefunds()`
+  // carried by TWO distinct entries. Proves the invariant is not held
+  // by a state where two terms out of three are zero. All `amountSeed`s
+  // are 0: `bound(0, minBid, minBid + BID_SPREAD) == minBid`, so the amounts
+  // are exactly the threshold, computable by hand.
   //
-  //   minOpeningBid = 1e18 ; HIGH_BID_BPS/BPS_DEN = 11000/10000 = 1,1.
+  //   minOpeningBid = 1e18 ; HIGH_BID_BPS/BPS_DEN = 11000/10000 = 1.1.
   //   floorBid(h) = h * 11000 / 10000.
   //
-  //   1. acteur 0, enchere vide  -> seuil = minOpeningBid          = 1,00e18
-  //        highBid = 1,00e18 ; held = 1,00e18
-  //   2. acteur 1, floor(1,00e18)= 1,10e18 -> refunds[a0] += 1,00e18
-  //        highBid = 1,10e18 ; held = 2,10e18 ; sumRefunds = 1,00e18 (1 entree)
-  //   3. acteur 2, floor(1,10e18)= 1,21e18 -> refunds[a1] += 1,10e18
-  //        highBid = 1,21e18 ; held = 3,31e18 ; sumRefunds = 2,10e18 (2 entrees)
-  //   4. warp +2 epochs -> currentEpoch() = 2, sellingEpoch (1) perime.
-  //   5. acteur 3 : la reinitialisation close -> open capture la mise
-  //      d'acteur 2 dans pendingAmount (highBidder != 0 au reset), remet
-  //      highBid a zero, puis seuil = minOpeningBid = 1,00e18.
+  //   1. actor 0, empty auction  -> threshold = minOpeningBid      = 1.00e18
+  //        highBid = 1.00e18 ; held = 1.00e18
+  //   2. actor 1, floor(1.00e18)= 1.10e18 -> refunds[a0] += 1.00e18
+  //        highBid = 1.10e18 ; held = 2.10e18 ; sumRefunds = 1.00e18 (1 entry)
+  //   3. actor 2, floor(1.10e18)= 1.21e18 -> refunds[a1] += 1.10e18
+  //        highBid = 1.21e18 ; held = 3.31e18 ; sumRefunds = 2.10e18 (2 entries)
+  //   4. warp +2 epochs -> currentEpoch() = 2, sellingEpoch (1) stale.
+  //   5. actor 3: the close -> open reset captures actor 2's bid
+  //      into pendingAmount (highBidder != 0 at reset), resets
+  //      highBid to zero, then threshold = minOpeningBid = 1.00e18.
   //        pendingAmount = 1,21e18 ; highBid = 1,00e18 ; held = 4,31e18
-  //        pendingBefore lu = 0 (aucun pending anterieur)  -> deadMrn = 0
+  //        pendingBefore read = 0 (no prior pending)  -> deadMrn = 0
   //
-  //   A ce point : sumRefunds = 2,10e18 > 0 (2 entrees) ; pendingAmount =
-  //   1,21e18 > 0 ; highBid = 1,00e18 > 0.
-  //   owed = 2,10e18 + 1,21e18 + 1,00e18 = 4,31e18 = held. Egalite au wei.
+  //   At this point: sumRefunds = 2.10e18 > 0 (2 entries) ; pendingAmount =
+  //   1.21e18 > 0 ; highBid = 1.00e18 > 0.
+  //   owed = 2.10e18 + 1.21e18 + 1.00e18 = 4.31e18 = held. Equality to the wei.
   function test_threeLiabilityTermsNonZeroTogether() public {
-    handler.placeBidWrapper(0, 0); // 1. acteur 0 : mise plancher, epoch 1
-    handler.placeBidWrapper(1, 0); // 2. acteur 1 : surenchere -> acteur 0 credite
-    handler.placeBidWrapper(2, 0); // 3. acteur 2 : surenchere -> acteur 1 credite
+    handler.placeBidWrapper(0, 0); // 1. actor 0: floor bid, epoch 1
+    handler.placeBidWrapper(1, 0); // 2. actor 1: overbid -> actor 0 credited
+    handler.placeBidWrapper(2, 0); // 3. actor 2: overbid -> actor 1 credited
 
-    assertEq(handler.sumRefunds(), 2.1e18, "deux refunds credites : 1,00e18 + 1,10e18");
-    assertEq(auction.refunds(address(0xA11CE)), 1e18, "refund acteur 0");
-    assertEq(auction.refunds(address(0xB0B)), 1.1e18, "refund acteur 1");
+    assertEq(handler.sumRefunds(), 2.1e18, "two refunds credited: 1.00e18 + 1.10e18");
+    assertEq(auction.refunds(address(0xA11CE)), 1e18, "refund actor 0");
+    assertEq(auction.refunds(address(0xB0B)), 1.1e18, "refund actor 1");
     invariant_mrnCoversObligations();
 
     handler.warpWrapper(type(uint256).max); // 4. +2 epochs -> currentEpoch 2
-    handler.placeBidWrapper(3, 0); // 5. acteur 3 : reset close->open capture acteur 2
+    handler.placeBidWrapper(3, 0); // 5. actor 3: reset close->open captures actor 2
 
-    assertGe(handler.resetsObserved(), 1, "une transition close->open doit etre observee");
-    assertEq(handler.deadMrn(), 0, "aucun pending anterieur ecrase : deadMrn nul");
+    assertGe(handler.resetsObserved(), 1, "a close->open transition must be observed");
+    assertEq(handler.deadMrn(), 0, "no prior pending overwritten: deadMrn zero");
 
-    // Les trois termes non nuls SIMULTANEMENT.
-    assertEq(handler.sumRefunds(), 2.1e18, "terme 1 : sumRefunds, 2 entrees");
-    assertEq(auction.pendingAmount(), 1.21e18, "terme 2 : pendingAmount = mise acteur 2");
-    assertEq(auction.highBid(), 1e18, "terme 3 : highBid = mise acteur 3");
+    // The three terms non-zero SIMULTANEOUSLY.
+    assertEq(handler.sumRefunds(), 2.1e18, "term 1: sumRefunds, 2 entries");
+    assertEq(auction.pendingAmount(), 1.21e18, "term 2: pendingAmount = actor 2's bid");
+    assertEq(auction.highBid(), 1e18, "term 3: highBid = actor 3's bid");
 
     assertEq(
       mrn.balanceOf(address(auction)),
       4.31e18,
-      "held = 1,00 + 1,10 + 1,21 + 1,00 (en e18)"
+      "held = 1.00 + 1.10 + 1.21 + 1.00 (in e18)"
     );
     invariant_mrnCoversObligations();
   }
 
-  // Couverture POSITIVE de `deadMrn`. Le test ci-dessus laisse `deadMrn == 0` :
-  // une seule reinitialisation portante, sans pending anterieur a ecraser.
-  // Ici on force une SECONDE reinitialisation portante, celle qui ecrase un
-  // `pendingAmount` non nul et deja non reglable -> `deadMrn += pendingBefore`.
+  // POSITIVE coverage of `deadMrn`. The test above leaves `deadMrn == 0`:
+  // a single carrying reset, with no prior pending to overwrite.
+  // Here we force a SECOND carrying reset, the one that overwrites a
+  // non-zero, already unsettleable `pendingAmount` -> `deadMrn += pendingBefore`.
   //
-  // Etapes 1 a 5 identiques a test_threeLiabilityTermsNonZeroTogether. Tous
-  // les `amountSeed` valent 0, donc chaque mise vaut EXACTEMENT son seuil :
-  //   minOpeningBid = 1e18 ; HIGH_BID_BPS / BPS_DEN = 11000 / 10000 = 1,1.
-  //   1. acteur 0, enchere vide      -> 1,00e18
-  //   2. acteur 1, floor(1,00e18)    -> 1,10e18   (refund acteur 0 += 1,00e18)
-  //   3. acteur 2, floor(1,10e18)    -> 1,21e18   (refund acteur 1 += 1,10e18)
+  // Steps 1 to 5 identical to test_threeLiabilityTermsNonZeroTogether. All
+  // `amountSeed`s are 0, so each bid is EXACTLY its threshold:
+  //   minOpeningBid = 1e18 ; HIGH_BID_BPS / BPS_DEN = 11000 / 10000 = 1.1.
+  //   1. actor 0, empty auction      -> 1.00e18
+  //   2. actor 1, floor(1.00e18)     -> 1.10e18   (refund actor 0 += 1.00e18)
+  //   3. actor 2, floor(1.10e18)     -> 1.21e18   (refund actor 1 += 1.10e18)
   //   4. warp +2 epochs (currentEpoch 0 -> 2)
-  //   5. acteur 3 : reset close->open, capture la mise d'acteur 2 dans
-  //      pendingAmount (1,21e18), highBid revient a minOpeningBid = 1,00e18.
-  //      pendingBefore lu = 0  -> deadMrn reste 0.
-  //   held = 1,00 + 1,10 + 1,21 + 1,00 = 4,31e18 (en e18).
+  //   5. actor 3: reset close->open, captures actor 2's bid into
+  //      pendingAmount (1.21e18), highBid returns to minOpeningBid = 1.00e18.
+  //      pendingBefore read = 0  -> deadMrn stays 0.
+  //   held = 1.00 + 1.10 + 1.21 + 1.00 = 4.31e18 (in e18).
   //
-  // Etapes 6 et 7, l'ajout :
-  //   6. warp +2 epochs (currentEpoch 2 -> 4) : `sellingEpoch` (3, pose par le
-  //      reset de l'etape 5) devient perime, la prochaine mise reinitialisera.
-  //   7. acteur 0, `placeBidWrapper(0, 0)` : SECONDE reinitialisation portante.
-  //      `highBidder` == acteur 3 (non nul) au reset -> capture INCONDITIONNELLE
-  //      `pendingAmount = highBid` : l'ancien `pendingAmount` (1,21e18, issu de
-  //      la mise d'acteur 2, epoch 1 deja tournee, jamais reglable) est ECRASE
-  //      par la mise d'acteur 3 (1,00e18) SANS etre sorti du solde. Le wrapper
-  //      lit `pendingBefore = 1,21e18 != 0` et fait `deadMrn += 1,21e18`.
-  //      Nouvelle mise d'acteur 0 : seuil = minOpeningBid = 1,00e18 (highBid
-  //      remis a zero par le reset).
+  // Steps 6 and 7, the addition:
+  //   6. warp +2 epochs (currentEpoch 2 -> 4): `sellingEpoch` (3, set by the
+  //      reset of step 5) goes stale, the next bid will reset.
+  //   7. actor 0, `placeBidWrapper(0, 0)`: SECOND carrying reset.
+  //      `highBidder` == actor 3 (non-zero) at reset -> UNCONDITIONAL capture
+  //      `pendingAmount = highBid`: the old `pendingAmount` (1.21e18, from
+  //      actor 2's bid, epoch 1 already rolled over, never settleable) is OVERWRITTEN
+  //      by actor 3's bid (1.00e18) WITHOUT leaving the balance. The wrapper
+  //      reads `pendingBefore = 1.21e18 != 0` and does `deadMrn += 1.21e18`.
+  //      New bid from actor 0: threshold = minOpeningBid = 1.00e18 (highBid
+  //      reset to zero by the reset).
   //
-  //   <mise acteur 2> = 1,21e18  (le pending ecrase).
+  //   <actor 2 bid> = 1.21e18  (the overwritten pending).
   //   held  = 1,00 + 1,10 + 1,21 + 1,00 + 1,00 = 5,31e18
-  //           (les 5 `safeTransferFrom` des 5 mises ; aucun settle, aucun
-  //            withdraw : rien ne sort).
+  //           (the 5 `safeTransferFrom`s of the 5 bids; no settle, no
+  //            withdraw: nothing leaves).
   //   owed  = sumRefunds + pendingAmount + highBid
   //         = 2,10e18   + 1,00e18       + 1,00e18 = 4,10e18
-  //   owed + deadMrn = 4,10e18 + 1,21e18 = 5,31e18 == held. Egalite au wei.
+  //   owed + deadMrn = 4.10e18 + 1.21e18 = 5.31e18 == held. Equality to the wei.
   function test_deadMrnAccumulatesOnSecondCarryingReset() public {
     handler.placeBidWrapper(0, 0); // 1
     handler.placeBidWrapper(1, 0); // 2
     handler.placeBidWrapper(2, 0); // 3
     handler.warpWrapper(type(uint256).max); // 4. +2 epochs -> currentEpoch 2
-    handler.placeBidWrapper(3, 0); // 5. 1re reinitialisation portante
+    handler.placeBidWrapper(3, 0); // 5. 1st carrying reset
 
-    assertEq(handler.deadMrn(), 0, "1re reinit : aucun pending anterieur, deadMrn nul");
-    assertEq(auction.pendingAmount(), 1.21e18, "pending = mise acteur 2");
-    assertEq(mrn.balanceOf(address(auction)), 4.31e18, "held apres 4 mises");
+    assertEq(handler.deadMrn(), 0, "1st reset: no prior pending, deadMrn zero");
+    assertEq(auction.pendingAmount(), 1.21e18, "pending = actor 2's bid");
+    assertEq(mrn.balanceOf(address(auction)), 4.31e18, "held after 4 bids");
 
     handler.warpWrapper(type(uint256).max); // 6. +2 epochs -> currentEpoch 4
-    handler.placeBidWrapper(0, 0); // 7. 2e reinitialisation portante : ecrase le pending
+    handler.placeBidWrapper(0, 0); // 7. 2nd carrying reset: overwrites the pending
 
-    assertGe(handler.resetsObserved(), 2, "deux transitions close->open observees");
+    assertGe(handler.resetsObserved(), 2, "two close->open transitions observed");
     assertEq(
       handler.deadMrn(),
       1.21e18,
-      "pending d'acteur 2 (1,21e18) ecrase sans etre sorti : deadMrn"
+      "actor 2's pending (1.21e18) overwritten without leaving: deadMrn"
     );
-    assertEq(auction.pendingAmount(), 1e18, "pending ecrase par la mise d'acteur 3 (1,00e18)");
-    assertEq(auction.highBid(), 1e18, "nouvelle mise d'acteur 0 = minOpeningBid");
-    assertEq(handler.sumRefunds(), 2.1e18, "refunds inchanges : 1,00e18 + 1,10e18");
+    assertEq(auction.pendingAmount(), 1e18, "pending overwritten by actor 3's bid (1.00e18)");
+    assertEq(auction.highBid(), 1e18, "new bid from actor 0 = minOpeningBid");
+    assertEq(handler.sumRefunds(), 2.1e18, "refunds unchanged: 1.00e18 + 1.10e18");
     assertEq(
       mrn.balanceOf(address(auction)),
       5.31e18,
-      "held = 1,00 + 1,10 + 1,21 + 1,00 + 1,00 (en e18)"
+      "held = 1.00 + 1.10 + 1.21 + 1.00 + 1.00 (in e18)"
     );
 
-    // held == owed + deadMrn au wei : 5,31e18 == 4,10e18 + 1,21e18.
+    // held == owed + deadMrn to the wei: 5.31e18 == 4.10e18 + 1.21e18.
     invariant_mrnCoversObligations();
   }
 }

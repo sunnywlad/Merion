@@ -3,8 +3,8 @@
 Cycle d'enchère ascendante ouverte sur la nomination du gestionnaire de chaque
 mandat. Dérivé de `ignition/modules/auction.ts`, `contracts/Auction.sol` et du
 carnet de projet.
-**Distinct** de [Détermination des constantes.md](<Détermination des constantes.md>)
-(chiffres et barèmes) et de [Logique des smart contracts.md](<Logique des smart contracts.md>)
+**Distinct** de [Détermination des constantes.md](<Détermination des constantes.fr.md>)
+(chiffres et barèmes) et de [Logique des smart contracts.md](<Logique des smart contracts.fr.md>)
 (architecture globale). Ici : la mécanique seule, pas les nombres ni les
 raisons transverses.
 
@@ -21,7 +21,7 @@ plutôt que de figer un fee administré. Trois conséquences :
   cible.
 - **Transfert de risque LP → gestionnaire.** Le flux stochastique de frais
   devient un paiement certain reçu ex ante. Les LPs cèdent le fee stream et
-  reçoivent 70 % de l'enchère streamée sur leur mandat (R6, voir [Roadmap.md](Roadmap.md)).
+  reçoivent 70 % de l'enchère streamée sur leur mandat (R6, voir [Roadmap.md](Roadmap.fr.md)).
 - **Compensation productive.** Le seul couple qui justifie une enchère sur
   ce panier (LBTC + Auction) est précisément ce que TriBitcoin ne réplique
   pas ; le 30 % brûlé fait du rent la demande nette du token.
@@ -134,19 +134,19 @@ IERC20(mrn).balanceOf(this) == sum(refunds[*]) + pendingAmount + highBid
 
 - **Complexité accrue.** Le cycle de 4 h (enchère → silence → settle → mandat) remplace un fee statique. Six transitions d'état par jour au lieu d'une. Les auditeurs doivent suivre trois slots (`sellingEpoch`/`pendingEpoch`/`currentEpoch`) et l'invariant de solvabilité.
 - **Course sur la fenêtre de priorité (240 s).** Environ 120 blocs Base. Un hiccup du séquenceur et le manager manque la fenêtre, court au nominal, a payé pour rien. Ce risque est pricé dans chaque bid et revient en clearing price plus bas. La fenêtre a été portée de 12 s à 4 min précisément pour acheter cette assurance d'arrivée ; le prix payé est une fenêtre de repricing plus large au début du mandat.
-- **Plafond du setFee à 50 bp effectif.** Le manager peut écrire jusqu'à 25 bp en base (la surcharge `×2` atteint `MAX_FEE_NUM = 50`). Rien n'est borné aujourd'hui sous la courbe plate : un gestionnaire hostile à 25 bp pendant 4 h rend l'arbitrage de rééquilibrage non rentable sur une bande large de composition, et le pool reste cassé jusqu'à la fin du mandat. La parade `SymmetricFee`, non livrée, est en roadmap (voir [Roadmap.md](Roadmap.md)).
-- **Pas de Vickrey.** Format ascendant ouvert, pas commit-reveal. Pour un bien à valeur commune (la tenure), truthful bidding n'est PAS dominant (linkage principle ≠ strategy-proofness). Le bond dépensé et la fenêtre courte ferment la surface d'option, mais un sealed-bid Vickrey reste sur la roadmap (R7, voir [Roadmap.md](Roadmap.md)).
+- **Plafond du setFee à 50 bp effectif.** Le manager peut écrire jusqu'à 25 bp en base (la surcharge `×2` atteint `MAX_FEE_NUM = 50`). Rien n'est borné aujourd'hui sous la courbe plate : un gestionnaire hostile à 25 bp pendant 4 h rend l'arbitrage de rééquilibrage non rentable sur une bande large de composition, et le pool reste cassé jusqu'à la fin du mandat. La parade `SymmetricFee`, non livrée, est en roadmap (voir [Roadmap.md](Roadmap.fr.md)).
+- **Pas de Vickrey.** Format ascendant ouvert, pas commit-reveal. Pour un bien à valeur commune (la tenure), truthful bidding n'est PAS dominant (linkage principle ≠ strategy-proofness). Le bond dépensé et la fenêtre courte ferment la surface d'option, mais un sealed-bid Vickrey reste sur la roadmap (R7, voir [Roadmap.md](Roadmap.fr.md)).
 - **Ticket minuscule.** Au comparable (680 k$ TVL, 3.94 %/day, 5 bp), un mandat de 4 h vaut 2.23 $. Personne n'écrit, audite et opère un bot pour quelques dollars par an. Le bracket de 4 h est désormais défendu sur l'otage seul, pas sur la viabilité économique. Longueur tenure = premier item roadmap si pas d'acheteur.
 
 ### Note MRN (28/08)
 
-Cible prix MRN revue de 0,10 $/MRN à 0,01 $/MRN (commentaire `auction.ts` l. 16, cf. [Détermination des constantes.md](<Détermination des constantes.md>) §2.2). Le plancher en dollars reste à 0,10 $ ; seul le nombre de MRN par dollar change. Le choix de 10 MRN comme mise plancher demeure défendable au titre du choix d'unité tant que MRN n'a pas de prix, et sa fonction (anti-clôture-à-vide, pas anti-spam) reste intacte à la nouvelle cible.
+Cible prix MRN revue de 0,10 $/MRN à 0,01 $/MRN (commentaire `auction.ts` l. 16, cf. [Détermination des constantes.md](<Détermination des constantes.fr.md>) §2.2). Le plancher en dollars reste à 0,10 $ ; seul le nombre de MRN par dollar change. Le choix de 10 MRN comme mise plancher demeure défendable au titre du choix d'unité tant que MRN n'a pas de prix, et sa fonction (anti-clôture-à-vide, pas anti-spam) reste intacte à la nouvelle cible.
 
 ---
 
 ## 6. Choix différés (roadmap)
 
-Détail et raisons de différé dans [Roadmap.md](Roadmap.md).
+Détail et raisons de différé dans [Roadmap.md](Roadmap.fr.md).
 
 - **Vickrey sealed-bid (R7).** Commit-reveal différé : enlève la shading du bidder mais introduit un free option entre commit et reveal. La fenêtre courte actuelle est l'argument-pas qui maintient le format ascendant.
 - **Soft-close A1.** `MAX_EXTENSION = 0` côté Auction, prêt à être activé : un dernier bid en fin de fenêtre l'allongerait de `MAX_EXTENSION` (180 s cible). Aucune ligne de Pool touchée. Attend la soutenance.

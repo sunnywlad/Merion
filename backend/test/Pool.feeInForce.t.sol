@@ -5,76 +5,76 @@ import {Test} from "forge-std/Test.sol";
 import {PoolTestBase} from "./PoolTestBase.sol";
 import {Pool} from "../contracts/Pool.sol";
 
-// Couche Solidity de feeInForce(), et LA couche qui porte la preuve.
+// Solidity layer of feeInForce(), and THE layer that carries the proof.
 //
-// Le probleme, pose franchement. A travers l'ABI seule, aujourd'hui,
-// feeInForce() (Pool.sol:134-136) est INDISTINGUABLE d'un
-// `return NOMINAL_FEE_NUM` :
+// The problem, stated frankly. Through the ABI alone, today,
+// feeInForce() (Pool.sol:134-136) is INDISTINGUISHABLE from a
+// `return NOMINAL_FEE_NUM`:
 //
-//   - le seul organe qui ecrive lastSetFeeEpoch APRES le deploiement est
-//     setFee, qu'aucun test de ce fichier n'appelle ;
-//   - AUDIT F7 : le constructeur pose desormais la sentinelle
-//     type(uint32).max, une epoch que l'horloge n'atteindra jamais, donc
-//     la comparaison du ternaire est fausse a TOUTES les epochs tant que
-//     setFee n'a pas parle. Avant F7, lastSetFeeEpoch valait 0 et la
-//     comparaison etait vraie pendant l'epoch 0 — sans rien distinguer
-//     pour autant, feeNum y valant exactement NOMINAL_FEE_NUM, pose par
-//     le constructeur.
+//   - the only function that writes lastSetFeeEpoch AFTER deployment is
+//     setFee, which no test in this file calls;
+//   - AUDIT F7: the constructor now sets the sentinel
+//     type(uint32).max, an epoch the clock will never reach, so
+//     the ternary's comparison is false at ALL epochs as long as
+//     setFee has not spoken. Before F7, lastSetFeeEpoch was 0 and the
+//     comparison was true during epoch 0, without distinguishing anything
+//     for all that, feeNum being exactly NOMINAL_FEE_NUM there, set by
+//     the constructor.
 //
-// Autrement dit, la branche "mandat courant" du ternaire n'est jamais prise
-// avec une valeur qui la distingue de l'autre branche. Une suite qui
-// n'appellerait que l'ABI passerait a l'identique sur un contrat dont
-// feeInForce() serait une constante gravee : elle ne prouverait rien. C'est
-// exactement ce que dit l'entete de test/Pool.feeInForce.test.ts, qui renvoie
-// ici.
+// In other words, the ternary's "current mandate" branch is never taken
+// with a value that distinguishes it from the other branch. A suite that
+// only called the ABI would pass identically on a contract whose
+// feeInForce() were a hardwired constant: it would prove nothing. This is
+// exactly what the header of test/Pool.feeInForce.test.ts says, and it points
+// here.
 //
-// La route retenue est le forcage d'etat par vm.store, comme dans
-// test/Pool.forgedState.t.sol, et pour la meme raison de fond : un etat reel
-// du contrat, mais qu'aucune sequence d'appels legitime ne produit encore.
-// La route alternative — passer par setFee pour deplacer feeNum — a ete
-// refusee deliberement : le setFee onlyOwner d'alors etait condamne, et tout
-// test bati dessus serait mort avec lui. Il l'est aujourd'hui, et ce fichier a
-// survecu sans une ligne a changer. vm.store ne depend d'aucun organe
-// condamne, et cette independance-la reste vraie du setFee gestionnaire.
+// The chosen route is forcing state with vm.store, as in
+// test/Pool.forgedState.t.sol, and for the same underlying reason: a real state
+// of the contract, but one that no legitimate call sequence produces yet.
+// The alternative route, going through setFee to move feeNum, was
+// deliberately rejected: the onlyOwner setFee of that time was doomed, and any
+// test built on it would have died with it. It is dead today, and this file
+// survived without a line to change. vm.store depends on no doomed
+// function, and that independence remains true of the manager's setFee.
 //
-// La technique de recherche du slot est dupliquee depuis
-// test/Pool.forgedState.t.sol plutot que partagee (convention du projet, voir
-// test/README.md), mais elle est retournee : forgedState RECOMPOSE la valeur
-// attendue depuis les getters puis balaye a la recherche de ce mot, ce qui
-// suppose la valeur distinctive. Ici elle ne le serait pas — au deploiement le
-// mot vaut 5, un entier qu'un autre slot pourrait porter par hasard. On
-// balaye donc en ECRIVANT un mot distinctif dans chaque slot candidat, en
-// regardant si les DEUX getters basculent ensemble, puis en restaurant. Ce
-// balayage-la est deja, en lui-meme, la preuve du packing : si un jour le
-// compilateur separait les deux champs, aucune ecriture d'un slot unique ne
-// pourrait plus faire basculer les deux a la fois, et _findFeeSlot() sortirait
-// en revert au lieu de laisser la regression passer en silence.
+// The slot-search technique is duplicated from
+// test/Pool.forgedState.t.sol rather than shared (project convention, see
+// test/README.md), but it is inverted: forgedState RECOMPOSES the
+// expected value from the getters then sweeps looking for that word, which
+// assumes the value is distinctive. Here it would not be: at deployment the
+// word is 5, an integer another slot could carry by chance. So we
+// sweep by WRITING a distinctive word into each candidate slot,
+// checking whether BOTH getters flip together, then restoring. That
+// sweep is already, in itself, the proof of the packing: if the
+// compiler ever split the two fields, no write to a single slot could
+// flip both at once, and _findFeeSlot() would exit
+// with a revert instead of letting the regression pass silently.
 
 abstract contract FeeInForceTestBase is Test, PoolTestBase {
 
-  // Le mot distinctif du balayage. feeNum de sonde deliberement HORS de la
-  // bande legitime (37 > MAX_FEE_NUM / UNBALANCE_FACTOR) et different du
-  // nominal, epoch de sonde tres au-dela de tout ce que les autres slots
-  // peuvent porter : la conjonction des deux rend une collision fortuite avec
-  // un autre slot impossible en pratique.
+  //   The distinctive word of the sweep. Probe feeNum deliberately OUTSIDE the
+  // legitimate band (37 > MAX_FEE_NUM / UNBALANCE_FACTOR) and different from the
+  // nominal, probe epoch far beyond anything the other slots
+  // can carry: the conjunction of the two makes an accidental collision with
+  // another slot impossible in practice.
   uint16 internal constant PROBE_FEE_NUM = 37;
   uint32 internal constant PROBE_EPOCH = 123_456;
 
-  // L'encodage annonce par le commentaire de Pool.sol:23-28 : feeNum sur les
-  // 16 bits bas, lastSetFeeEpoch sur les 32 bits suivants. C'est la SEULE
-  // ligne de ce fichier qui affirme quelque chose sur le layout ; tout le
-  // reste s'en deduit, et c'est elle que les tests du contrat
-  // FeeInForcePackingTest mettent a l'epreuve. On ne se fie pas au commentaire
-  // de Pool.sol : c'est precisement lui qu'on verifie.
+  //   The encoding announced by the comment at Pool.sol:23-28: feeNum on the
+  // low 16 bits, lastSetFeeEpoch on the next 32 bits. This is the ONLY
+  // line of this file that asserts anything about the layout; everything else
+  // follows from it, and it is what the tests of the contract
+  // FeeInForcePackingTest put to the test. We do not trust the comment
+  // of Pool.sol: it is precisely what we verify.
   function _pack(uint16 rawFeeNum, uint32 epoch) internal pure returns (bytes32) {
     return bytes32(uint256(rawFeeNum) | (uint256(epoch) << 16));
   }
 
-  // Balaye les vingt premiers slots en ecrivant le mot de sonde dans chacun,
-  // et retient celui — s'il existe — pour lequel feeNum() ET
-  // lastSetFeeEpoch() basculent TOUS LES DEUX sur les valeurs de sonde. Chaque
-  // slot visite est restaure avant de passer au suivant, y compris le bon :
-  // cette fonction ne laisse aucune trace dans l'etat du pool.
+  //   Sweeps the first twenty slots, writing the probe word into each one,
+  // and retains the one, if any, for which feeNum() AND
+  // lastSetFeeEpoch() BOTH flip to the probe values. Each
+  // visited slot is restored before moving on, including the right one:
+  // this function leaves no trace in the pool's state.
   function _findFeeSlot() internal returns (bytes32) {
     bytes32 probe = _pack(PROBE_FEE_NUM, PROBE_EPOCH);
 
@@ -87,43 +87,43 @@ abstract contract FeeInForceTestBase is Test, PoolTestBase {
       vm.store(address(pool), slot, original);
 
       if (bothMoved) {
-        // AUDIT F7 : au deploiement, `lastSetFeeEpoch` ne vaut plus 0
-        // mais la sentinelle `type(uint32).max` ("aucun tarif de mandat
-        // jamais pose"). Le zero par defaut etait un numero d'epoch
-        // REEL, qui coincidait avec l'epoch 0 et fermait `setFee` a son
-        // gestionnaire.
+        // AUDIT F7: at deployment, `lastSetFeeEpoch` is no longer 0
+        // but the sentinel `type(uint32).max` ("no mandate fee
+        // ever set"). The default zero was a REAL epoch number, which coincided
+        // with epoch 0 and closed `setFee` to its
+        // manager.
         require(
           pool.feeNum() == uint16(pool.NOMINAL_FEE_NUM()) && pool.lastSetFeeEpoch() == type(uint32).max,
-          "sonde: l'etat n'a pas ete restaure apres le balayage"
+          "probe: state was not restored after the sweep"
         );
         return slot;
       }
     }
-    revert("slot partage feeNum/lastSetFeeEpoch introuvable dans les slots 0..19");
+    revert("shared slot feeNum/lastSetFeeEpoch not found in slots 0..19");
   }
 
-  // Ecrit le couple (feeNum, lastSetFeeEpoch) d'un seul mot, puis verifie par
-  // les getters que l'ecriture a bien atterri. Les require sont des gardes de
-  // mise en place, pas des assertions de test : ils font echouer proprement un
-  // deplacement de layout au lieu de laisser un test vert sur un etat qui
-  // n'est pas celui qu'il croit avoir pose.
+  //   Writes the (feeNum, lastSetFeeEpoch) pair as a single word, then checks through
+  // the getters that the write landed. The requires are setup guards,
+  // not test assertions: they cleanly fail a layout
+  // shift instead of leaving a green test on a state that
+  // is not the one it thinks it set.
   function _forgeFee(bytes32 slot, uint16 rawFeeNum, uint32 epoch) internal {
     vm.store(address(pool), slot, _pack(rawFeeNum, epoch));
     require(pool.feeNum() == rawFeeNum, "forge: feeNum non ecrit");
     require(pool.lastSetFeeEpoch() == epoch, "forge: lastSetFeeEpoch non ecrit");
   }
 
-  // Place block.timestamp au premier instant de l'epoch demandee.
+  //   Sets block.timestamp to the first instant of the requested epoch.
   function _warpToEpoch(uint256 epoch) internal {
     vm.warp(pool.GENESIS() + epoch * pool.EPOCH_DURATION());
   }
 }
 
 // ---------------------------------------------------------------------------
-// I] Le packing est reel
+// I] The packing is real
 //
-// Trois angles sur une meme affirmation : les deux champs vivent dans le MEME
-// slot, feeNum sur les bits bas, lastSetFeeEpoch decale de 16.
+// Three angles on one claim: both fields live in the SAME
+// slot, feeNum on the low bits, lastSetFeeEpoch shifted by 16.
 // ---------------------------------------------------------------------------
 
 contract FeeInForcePackingTest is FeeInForceTestBase {
@@ -133,51 +133,51 @@ contract FeeInForcePackingTest is FeeInForceTestBase {
   }
 
   function test_OneSingleSlotWriteMovesFeeNum() public {
-    // A) Une seule ecriture, les deux champs bougent
+    // A) A single write, both fields move
     //
-    // _findFeeSlot() a deja restaure le slot : on le re-force ici pour que
-    // l'assertion porte sur un etat pose par CE test.
+    // _findFeeSlot() already restored the slot: we force it again here so that
+    // the assertion targets a state set by THIS test.
     bytes32 slot = _findFeeSlot();
     _forgeFee(slot, PROBE_FEE_NUM, PROBE_EPOCH);
 
     assertEq(
       uint256(pool.feeNum()),
       uint256(PROBE_FEE_NUM),
-      "une ecriture unique du slot partage doit poser feeNum"
+      "a single write of the shared slot must set feeNum"
     );
   }
 
   function test_OneSingleSlotWriteMovesLastSetFeeEpoch() public {
-    // Le jumeau du precedent, et c'est la PAIRE qui prouve le partage : la
-    // meme et unique ecriture de mot deplace l'autre champ. Si le compilateur
-    // separait un jour les deux variables, cette ecriture ne pourrait plus en
-    // toucher qu'une.
+    // The twin of the previous one, and it is the PAIR that proves the sharing: the
+    // same single word write moves the other field. If the compiler
+    // ever separated the two variables, this write could only touch
+    // one of them.
     bytes32 slot = _findFeeSlot();
     _forgeFee(slot, PROBE_FEE_NUM, PROBE_EPOCH);
 
     assertEq(
       uint256(pool.lastSetFeeEpoch()),
       uint256(PROBE_EPOCH),
-      "la MEME ecriture de mot doit poser lastSetFeeEpoch : c'est le partage de slot"
+      "the SAME word write must set lastSetFeeEpoch: that is the slot sharing"
     );
   }
 
   function test_BitLayoutIsFeeNumLowAndLastSetFeeEpochShiftedBySixteen() public {
-    // B) L'ordre des bits
+    // B) The bit order
     //
-    // Le test precedent prouverait encore le partage si l'ordre etait inverse,
-    // puisque _pack() et les getters se liraient alors de travers ensemble.
-    // Ce test-ci lit le mot BRUT au deploiement, sans rien forger : le
-    // constructeur pose feeNum = NOMINAL_FEE_NUM et lastSetFeeEpoch =
-    // type(uint32).max (sentinelle F7), donc le slot doit valoir
-    // exactement `NOMINAL_FEE_NUM | (type(uint32).max << 16)`, et non
-    // l'inverse ni rien d'autre. Il fixe du meme coup que RIEN d'autre
-    // ne partage ce slot : les 208 bits hauts sont nuls.
+    // The previous test would still prove the sharing if the order were reversed,
+    // since _pack() and the getters would then misread together.
+    // This test reads the RAW word at deployment, forging nothing: the
+    // constructor sets feeNum = NOMINAL_FEE_NUM and lastSetFeeEpoch =
+    // type(uint32).max (F7 sentinel), so the slot must equal
+    // exactly `NOMINAL_FEE_NUM | (type(uint32).max << 16)`, and not
+    // the reverse nor anything else. It also pins that NOTHING else
+    // shares this slot: the 208 high bits are zero.
     //
-    // AUDIT F7 : avant le correctif, `lastSetFeeEpoch` restait a sa
-    // valeur par defaut et le mot valait exactement NOMINAL_FEE_NUM. La
-    // sentinelle occupe desormais les 32 bits qui suivent, ce qui rend
-    // ce test encore plus discriminant sur l'ORDRE des deux champs.
+    // AUDIT F7: before the fix, `lastSetFeeEpoch` stayed at its
+    // default value and the word was exactly NOMINAL_FEE_NUM. The
+    // sentinel now occupies the 32 bits that follow, which makes
+    // this test even more discriminating on the ORDER of the two fields.
     bytes32 slot = _findFeeSlot();
 
     uint256 raw = uint256(vm.load(address(pool), slot));
@@ -185,42 +185,42 @@ contract FeeInForcePackingTest is FeeInForceTestBase {
     assertEq(
       raw,
       pool.NOMINAL_FEE_NUM() | (uint256(type(uint32).max) << 16),
-      "au deploiement le slot partage doit valoir NOMINAL_FEE_NUM en bits bas et la sentinelle F7 sur les 32 bits suivants, rien d'autre dans le mot"
+      "at deployment the shared slot must hold NOMINAL_FEE_NUM in the low bits and the F7 sentinel in the next 32 bits, nothing else in the word"
     );
   }
 
   function test_ForgedWordReadsBackIdenticalThroughVmLoad() public {
-    // C) Aller-retour
+    // C) Round trip
     //
-    // Ce que vm.store ecrit, vm.load le relit a l'identique : le mot n'est pas
-    // recompose ni tronque au passage. C'est ce qui autorise la section III a
-    // affirmer que le contenu du slot n'a PAS bouge pendant le rollover, en
-    // comparant deux lectures brutes.
+    // What vm.store writes, vm.load reads back identically: the word is neither
+    // recomposed nor truncated on the way. This is what allows section III to
+    // assert that the slot content did NOT change during the rollover, by
+    // comparing two raw reads.
     bytes32 slot = _findFeeSlot();
     _forgeFee(slot, PROBE_FEE_NUM, PROBE_EPOCH);
 
     assertEq(
       vm.load(address(pool), slot),
       _pack(PROBE_FEE_NUM, PROBE_EPOCH),
-      "le mot relu doit etre exactement celui qui a ete ecrit"
+      "the word read back must be exactly the one written"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// II] La branche "mandat courant" rend bien feeNum, et pas le nominal
+// II] The "current mandate" branch does return feeNum, not the nominal
 //
-// LE test du fichier. S'il n'y en avait qu'un, ce serait celui-la : il est le
-// seul a exhiber un etat ou les deux branches du ternaire de Pool.sol:135
-// rendent des valeurs DIFFERENTES, et il montre que c'est la premiere qui est
-// prise. Un contrat dont feeInForce() serait `return NOMINAL_FEE_NUM` echoue
-// ici, et nulle part ailleurs dans la suite.
+// THE test of the file. If there were only one, this would be it: it is the
+// only one that exhibits a state where the two branches of the ternary at Pool.sol:135
+// return DIFFERENT values, and it shows that the first one is
+// taken. A contract whose feeInForce() were `return NOMINAL_FEE_NUM` fails
+// here, and nowhere else in the suite.
 // ---------------------------------------------------------------------------
 
 contract FeeInForceCurrentMandateTest is FeeInForceTestBase {
 
-  // Un feeNum de mandat volontairement different du nominal (5) : c'est cet
-  // ecart, et lui seul, qui rend l'assertion capable de distinguer les deux
+  //   A mandate feeNum deliberately different from the nominal (5): it is this
+  // gap, and it alone, that lets the assertion distinguish the two
   // branches.
   uint16 internal constant MANDATE_FEE_NUM = 21;
   uint256 internal constant MANDATE_EPOCH = 3;
@@ -231,29 +231,29 @@ contract FeeInForceCurrentMandateTest is FeeInForceTestBase {
     super.setUp();
     feeSlot = _findFeeSlot();
 
-    // A) L'epoch est NON NULLE, deliberement
+    // A) The epoch is NON-ZERO, deliberately
     //
-    // L'epoch 3 est choisie pour que la comparaison ne puisse etre vraie
-    // QUE parce que le slot porte reellement 3, et pour rester
-    // independante de la valeur initiale de lastSetFeeEpoch. Avant
-    // l'AUDIT F7 cette precaution etait indispensable : lastSetFeeEpoch
-    // valait 0 au deploiement, donc a l'epoch 0 la comparaison etait vraie
-    // sans rien forger et le test serait passe sur un contrat ou
-    // lastSetFeeEpoch n'aurait jamais ete ecrit. Depuis F7 la sentinelle
-    // type(uint32).max ferme ce faux positif a la source ; on garde
-    // l'epoch 3, qui prouve la meme chose sans dependre de la sentinelle.
+    // Epoch 3 is chosen so that the comparison can only be true
+    // BECAUSE the slot really carries 3, and to stay
+    // independent of the initial value of lastSetFeeEpoch. Before
+    // AUDIT F7 this precaution was essential: lastSetFeeEpoch
+    // was 0 at deployment, so at epoch 0 the comparison was true
+    // without forging anything and the test would have passed on a contract where
+    // lastSetFeeEpoch had never been written. Since F7 the sentinel
+    // type(uint32).max closes this false positive at the source; we keep
+    // epoch 3, which proves the same thing without depending on the sentinel.
     _warpToEpoch(MANDATE_EPOCH);
     _forgeFee(feeSlot, MANDATE_FEE_NUM, uint32(MANDATE_EPOCH));
   }
 
   function test_ForgedEpochMatchesCurrentEpoch() public view {
-    // Prealable rendu explicite : la mise en place a bien produit l'egalite
-    // dont depend le test suivant. Sans lui, un decalage de _warpToEpoch
-    // ferait passer le test principal par la MAUVAISE branche, en vert.
+    // Precondition made explicit: the setup did produce the equality
+    // the next test depends on. Without it, an offset in _warpToEpoch
+    // would make the main test pass through the WRONG branch, in green.
     assertEq(
       uint256(pool.lastSetFeeEpoch()),
       pool.currentEpoch(),
-      "la mise en place doit poser lastSetFeeEpoch egal a currentEpoch()"
+      "the setup must set lastSetFeeEpoch equal to currentEpoch()"
     );
   }
 
@@ -261,31 +261,31 @@ contract FeeInForceCurrentMandateTest is FeeInForceTestBase {
     assertEq(
       pool.feeInForce(),
       uint256(MANDATE_FEE_NUM),
-      "feeInForce() doit rendre le feeNum du mandat courant, pas le nominal"
+      "feeInForce() must return the current mandate's feeNum, not the nominal"
     );
   }
 
   function test_FeeInForceDiffersFromNominalDuringItsOwnEpoch() public view {
-    // Le meme fait dit par la negative, et c'est celui qui a une valeur de
-    // preuve : la vue rend AUTRE CHOSE que NOMINAL_FEE_NUM. Aucune constante
-    // gravee ne peut satisfaire a la fois cette assertion et celles des
-    // sections III a VI.
+    // The same fact stated negatively, and the one with proof value:
+    // the view returns SOMETHING OTHER than NOMINAL_FEE_NUM. No hardwired
+    // constant can satisfy both this assertion and those of
+    // sections III to VI.
     assertNotEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "feeInForce() ne peut pas etre une constante : ici elle doit differer de NOMINAL_FEE_NUM"
+      "feeInForce() cannot be a constant: here it must differ from NOMINAL_FEE_NUM"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// III] Le rollover est gratuit
+// III] The rollover is free
 //
-// Depuis l'etat de la section II, le temps avance d'exactement une epoch et
-// AUCUNE transaction n'est envoyee : vm.warp est un cheatcode, pas un appel.
-// La vue rebascule seule sur le nominal, alors que le slot n'a pas bouge d'un
-// bit. C'est toute la raison d'etre du reset paresseux : personne n'a a payer
-// le gas d'une remise a zero au passage d'epoch.
+// From the state of section II, time advances by exactly one epoch and
+// NO transaction is sent: vm.warp is a cheatcode, not a call.
+// The view flips back to the nominal by itself, while the slot has not moved by a
+// single bit. This is the whole point of the lazy reset: nobody has to pay
+// the gas for a reset to zero at the epoch change.
 // ---------------------------------------------------------------------------
 
 contract FeeInForceRolloverTest is FeeInForceTestBase {
@@ -301,7 +301,7 @@ contract FeeInForceRolloverTest is FeeInForceTestBase {
     _warpToEpoch(MANDATE_EPOCH);
     _forgeFee(feeSlot, MANDATE_FEE_NUM, uint32(MANDATE_EPOCH));
 
-    // Une epoch pleine plus tard, sans le moindre appel entre les deux.
+    // One full epoch later, without a single call in between.
     vm.warp(block.timestamp + pool.EPOCH_DURATION());
   }
 
@@ -309,7 +309,7 @@ contract FeeInForceRolloverTest is FeeInForceTestBase {
     assertEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "une epoch plus tard, sans aucune transaction, feeInForce() doit rendre NOMINAL_FEE_NUM"
+      "one epoch later, with no transaction, feeInForce() must return NOMINAL_FEE_NUM"
     );
   }
 
@@ -317,7 +317,7 @@ contract FeeInForceRolloverTest is FeeInForceTestBase {
     assertEq(
       uint256(pool.feeNum()),
       uint256(MANDATE_FEE_NUM),
-      "le feeNum BRUT ne bouge pas au passage d'epoch : rien ne l'a reecrit"
+      "the RAW feeNum does not move at the epoch change: nothing rewrote it"
     );
   }
 
@@ -325,30 +325,30 @@ contract FeeInForceRolloverTest is FeeInForceTestBase {
     assertEq(
       uint256(pool.lastSetFeeEpoch()),
       MANDATE_EPOCH,
-      "lastSetFeeEpoch reste sur l'epoch perimee : c'est la comparaison qui bascule, pas le stockage"
+      "lastSetFeeEpoch stays on the stale epoch: the comparison flips, not the storage"
     );
   }
 
   function test_TheWholeSlotIsUntouchedByTheRollover() public view {
-    // Les deux tests precedents, dits en un seul mot de 32 octets. Il ajoute
-    // ceci : ce ne sont pas seulement les deux champs qui sont intacts, c'est
-    // le SLOT entier, donc aucune ecriture clandestine n'a eu lieu la. C'est
-    // la formulation exacte de "le rollover est gratuit" : zero SSTORE.
+    // The two previous tests, stated in a single 32-byte word. It adds
+    // this: it is not only the two fields that are intact, it is the whole
+    // SLOT, so no clandestine write took place there. This is
+    // the exact formulation of "the rollover is free": zero SSTORE.
     assertEq(
       vm.load(address(pool), feeSlot),
       _pack(MANDATE_FEE_NUM, uint32(MANDATE_EPOCH)),
-      "le slot partage doit etre bit pour bit identique apres le passage d'epoch"
+      "the shared slot must be bit for bit identical after the epoch change"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// IV] La frontiere a la seconde
+// IV] The boundary to the second
 //
-// Meme logique que la section II de test/Pool.currentEpoch.test.ts, mais sur
-// la vue plutot que sur l'horloge : le mandat de frais expire a la SECONDE ou
-// currentEpoch() change, ni avant ni apres. Le mandat est forge sur l'epoch 3,
-// et la frontiere observee est celle qui ouvre l'epoch 4.
+// Same logic as section II of test/Pool.currentEpoch.test.ts, but on
+// the view rather than on the clock: the fee mandate expires at the SECOND when
+// currentEpoch() changes, neither before nor after. The mandate is forged on epoch 3,
+// and the boundary observed is the one that opens epoch 4.
 // ---------------------------------------------------------------------------
 
 contract FeeInForceBoundaryTest is FeeInForceTestBase {
@@ -366,27 +366,27 @@ contract FeeInForceBoundaryTest is FeeInForceTestBase {
   }
 
   function test_FeeInForceStillReturnsFeeNumOnTheLastSecondOfItsEpoch() public {
-    // GENESIS + 4 * EPOCH_DURATION - 1 : la toute derniere seconde du mandat.
-    // currentEpoch() y vaut encore 3 (division entiere, (4 * 14400 - 1) /
-    // 14400 = 3), donc la comparaison tient encore.
+    // GENESIS + 4 * EPOCH_DURATION - 1: the very last second of the mandate.
+    // currentEpoch() is still 3 there (integer division, (4 * 14400 - 1) /
+    // 14400 = 3), so the comparison still holds.
     vm.warp(pool.GENESIS() + (MANDATE_EPOCH + 1) * pool.EPOCH_DURATION() - 1);
 
     assertEq(
       pool.feeInForce(),
       uint256(MANDATE_FEE_NUM),
-      "a la derniere seconde de son epoch, le mandat de frais est encore en vigueur"
+      "at the last second of its epoch, the fee mandate is still in force"
     );
   }
 
   function test_FeeInForceReturnsNominalOnTheFirstSecondOfTheNextEpoch() public {
-    // Une seconde plus tard, et rien d'autre n'a change. La borne est donc
-    // inclusive cote epoch suivante, exactement comme celle de currentEpoch().
+    // One second later, and nothing else has changed. The bound is therefore
+    // inclusive on the next-epoch side, exactly like that of currentEpoch().
     vm.warp(pool.GENESIS() + (MANDATE_EPOCH + 1) * pool.EPOCH_DURATION());
 
     assertEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "a la premiere seconde de l'epoch suivante, le mandat est perime et la vue rend le nominal"
+      "at the first second of the next epoch, the mandate is stale and the view returns the nominal"
     );
   }
 }
@@ -394,19 +394,19 @@ contract FeeInForceBoundaryTest is FeeInForceTestBase {
 // ---------------------------------------------------------------------------
 // V] Fuzz
 //
-// Les sections precedentes epinglent des points choisis ; celle-ci balaye le
-// domaine. Deux moities, ecrites separement parce qu'elles repondent a deux
-// questions : hors de son epoch un mandat n'existe pas, quel que soit son
-// contenu ; dans son epoch il s'impose, quel que soit son contenu.
+// The previous sections pin chosen points; this one sweeps the
+// domain. Two halves, written separately because they answer two
+// questions: outside its epoch a mandate does not exist, whatever its
+// content; inside its epoch it prevails, whatever its content.
 // ---------------------------------------------------------------------------
 
 contract FeeInForceFuzzTest is FeeInForceTestBase {
 
-  // Borne haute des sauts de temps fuzzes : mille epochs, soit environ 166
-  // jours a 4 h l'epoch. Assez large pour que currentEpoch() prenne beaucoup
-  // de valeurs distinctes, assez etroit pour que la borne uint32 de
-  // lastSetFeeEpoch reste hors de portee, ce qui est le sujet de la section VI
-  // et pas de celle-ci.
+  //   Upper bound of the fuzzed time jumps: a thousand epochs, about 166
+  // days at 4 h per epoch. Wide enough for currentEpoch() to take many
+  // distinct values, narrow enough for the uint32 bound of
+  // lastSetFeeEpoch to stay out of reach, which is the subject of section VI
+  // and not of this one.
   uint256 internal constant MAX_FUZZED_EPOCHS = 1000;
 
   bytes32 internal feeSlot;
@@ -422,9 +422,9 @@ contract FeeInForceFuzzTest is FeeInForceTestBase {
     uint256 elapsedEpochs
   ) public {
     rawFeeNum = bound(rawFeeNum, 0, pool.MAX_FEE_NUM());
-    // Le mandat forge doit DIRE quelque chose : s'il portait deja le nominal,
-    // l'assertion serait vraie par les deux branches a la fois et ne
-    // distinguerait rien.
+    // The forged mandate must SAY something: if it already carried the nominal,
+    // the assertion would be true through both branches at once and would
+    // distinguish nothing.
     vm.assume(rawFeeNum != pool.NOMINAL_FEE_NUM());
 
     elapsedEpochs = bound(elapsedEpochs, 0, MAX_FUZZED_EPOCHS);
@@ -438,7 +438,7 @@ contract FeeInForceFuzzTest is FeeInForceTestBase {
     assertEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "hors de son epoch, un mandat de frais ne vaut rien : la vue rend le nominal"
+      "outside its epoch, a fee mandate is worth nothing: the view returns the nominal"
     );
   }
 
@@ -456,31 +456,31 @@ contract FeeInForceFuzzTest is FeeInForceTestBase {
     assertEq(
       pool.feeInForce(),
       rawFeeNum,
-      "dans son epoch, le mandat s'impose quel que soit son contenu"
+      "within its epoch, the mandate applies whatever its content"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// VI] Les bornes du typage
+// VI] The type bounds
 //
-// lastSetFeeEpoch est un uint32 (Pool.sol:33). Deux questions distinctes se
-// posent a son plafond, et une seule est testable.
+// lastSetFeeEpoch is a uint32 (Pool.sol:33). Two distinct questions
+// arise at its ceiling, and only one is testable.
 //
-// Testee ici : forge a type(uint32).max, la vue reste coherente des deux
-// cotes. Elle rend le nominal tant que currentEpoch() est en dessous, et rend
-// bien feeNum quand les deux coincident, ce dernier cas etant atteignable par
-// vm.warp puisque GENESIS + 4 294 967 295 * 14 400 tient tres largement dans
-// un uint256.
+// Tested here: forge to type(uint32).max, the view stays coherent on both
+// sides. It returns the nominal as long as currentEpoch() is below, and does
+// return feeNum when the two coincide, this last case being reachable by
+// vm.warp since GENESIS + 4 294 967 295 * 14 400 fits comfortably in
+// a uint256.
 //
-// NON testee, deliberement : le cas ou currentEpoch() DEPASSE type(uint32).max.
-// Il exigerait un block.timestamp au-dela de 6,18e13 secondes depuis GENESIS,
-// soit environ 1,96 million d'annees ; aucun vm.warp raisonnable ne l'atteint,
-// et surtout il ne changerait rien. La comparaison de Pool.sol:135 promeut le
-// uint32 en uint256 avant de comparer : au-dela du plafond, lastSetFeeEpoch ne
-// peut simplement plus jamais egaler currentEpoch(), la vue se fige sur
-// NOMINAL_FEE_NUM et il n'y a ni repli ni collision d'epochs. Aucun test
-// n'existe donc ici, ce commentaire tient sa place.
+// NOT tested, deliberately: the case where currentEpoch() EXCEEDS type(uint32).max.
+// It would require a block.timestamp beyond 6.18e13 seconds since GENESIS,
+// i.e. about 1.96 million years; no reasonable vm.warp reaches it,
+// and above all it would change nothing. The comparison at Pool.sol:135 promotes the
+// uint32 to uint256 before comparing: beyond the ceiling, lastSetFeeEpoch
+// can simply never equal currentEpoch() again, the view freezes on
+// NOMINAL_FEE_NUM and there is neither wraparound nor epoch collision. No test
+// therefore exists here, this comment holds its place.
 // ---------------------------------------------------------------------------
 
 contract FeeInForceUint32BoundTest is FeeInForceTestBase {
@@ -496,27 +496,27 @@ contract FeeInForceUint32BoundTest is FeeInForceTestBase {
   }
 
   function test_FeeInForceIsNominalWhileCurrentEpochIsBelowTheUint32Ceiling() public {
-    // Deuxieme epoch, donc tres loin sous le plafond : le mandat forge est
-    // dans un futur inatteignable, la vue l'ignore.
+    // Second epoch, hence very far below the ceiling: the forged mandate is
+    // in an unreachable future, the view ignores it.
     _warpToEpoch(2);
 
     assertEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "un mandat forge au plafond uint32 reste sans effet tant que currentEpoch() ne l'a pas rejoint"
+      "a mandate forged at the uint32 ceiling has no effect until currentEpoch() reaches it"
     );
   }
 
   function test_FeeInForceReturnsFeeNumWhenCurrentEpochReachesTheUint32Ceiling() public {
-    // currentEpoch() amene exactement sur type(uint32).max. Rien ne casse au
-    // plafond du type : la comparaison redevient vraie et la branche du mandat
-    // est prise comme partout ailleurs.
+    // currentEpoch() brought exactly to type(uint32).max. Nothing breaks at
+    // the type's ceiling: the comparison becomes true again and the mandate branch
+    // is taken as everywhere else.
     _warpToEpoch(uint256(type(uint32).max));
 
     assertEq(
       pool.feeInForce(),
       uint256(MANDATE_FEE_NUM),
-      "au plafond uint32, la vue rend le feeNum du mandat comme a n'importe quelle epoch"
+      "at the uint32 ceiling, the view returns the mandate's feeNum as at any other epoch"
     );
   }
 }

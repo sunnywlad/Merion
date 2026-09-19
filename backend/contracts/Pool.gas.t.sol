@@ -6,28 +6,28 @@ import {MockWrappedBTC} from "./MockWrappedBTC.sol";
 import {MRN} from "./MRN.sol";
 import {Test} from "forge-std/Test.sol";
 
-/// BANC DE MESURE DU GAZ — CE N'EST PAS UNE SUITE DE TESTS.
+/// GAS BENCH: THIS IS NOT A TEST SUITE.
 ///
-/// La correction du contrat est vérifiée ailleurs : `test/Pool.addLiquidity.test.ts`
-/// pour le fonctionnel, le fuzz et les invariants à venir pour la sûreté. Ce
-/// fichier mesure un coût, dans un scénario figé, pour qu'il soit comparable
-/// d'une version du contrat à la suivante. Voir GAS.md.
+/// Correctness of the contract is checked elsewhere: `test/Pool.addLiquidity.test.ts`
+/// for behaviour, fuzz and invariants (to come) for safety. This
+/// file measures a cost, in a frozen scenario, so that it is comparable
+/// from one contract version to the next. See GAS.md.
 ///
-/// PRINCIPE DE MESURE : un chiffre = un appel, jamais un appel plus sa mise en
-/// situation. Toute la préparation vit donc dans `setUp()`, que l'instantané
-/// exclut, et le corps de chaque fonction de test ne contient que l'appel
-/// mesuré. C'est la raison des trois contrats ci-dessous : un état de pool par
-/// contrat, plutôt qu'un `_seed()` en tête de test qui gonflerait la mesure.
+/// MEASUREMENT PRINCIPLE: one number = one call, never a call plus its setup.
+/// All preparation therefore lives in `setUp()`, which the snapshot
+/// excludes, and each test function body contains only the measured
+/// call. Hence the three contracts below: one pool state per
+/// contract, not a `_seed()` atop a test that would inflate the count.
 ///
-/// L'assertion porte sur la valeur de retour, déjà en mémoire : elle garantit
-/// que le scénario s'est réellement déroulé pour un coût négligeable et
-/// constant. Aucune lecture externe dans un corps mesuré, un `totalSupply()`
-/// ajouterait ~2 500 de gaz à chaque relevé.
+/// The assertion checks the return value, already in memory: it guarantees
+/// the scenario really ran at a negligible and constant cost.
+/// No external read in a measured body, a `totalSupply()`
+/// would add ~2,500 gas to every reading.
 ///
-/// RÈGLE D'OR : les montants ci-dessous ne se modifient JAMAIS. Les changer ne
-/// casse aucun test, mais rend toutes les mesures antérieures incomparables, et
-/// cette rupture est silencieuse. Ajouter un scénario est en revanche sans
-/// danger, une entrée absente de la référence ne fait pas échouer le contrôle.
+/// GOLDEN RULE: the amounts below are NEVER modified. Changing them
+/// breaks no test, but makes all earlier measurements incomparable, and
+/// that break is silent. Adding a scenario, on the other hand, is
+/// harmless, an entry missing from the reference does not fail the check.
 
 abstract contract PoolGasBase is Test {
 
@@ -37,11 +37,11 @@ abstract contract PoolGasBase is Test {
   MRN public mrn;
   Pool public pool;
 
-  // Montants figés du banc. NE PAS MODIFIER.
-  uint256 constant SEED = 1000 * 10 ** 8;      // amorçage du pool
-  uint256 constant DEPOSIT = 100 * 10 ** 8;    // dépôt de référence
-  uint256 constant SWAP_IN = 50 * 10 ** 8;     // échange de référence (recalibré jalon 3)
-  uint256 constant FEE_NUM = 5;                // 0,5 %
+  // Frozen bench amounts. DO NOT MODIFY.
+  uint256 constant SEED = 1000 * 10 ** 8;      // pool seeding
+  uint256 constant DEPOSIT = 100 * 10 ** 8;    // reference deposit
+  uint256 constant SWAP_IN = 50 * 10 ** 8;     // reference swap (recalibrated milestone 3)
+  uint256 constant FEE_NUM = 5;                // 0.5 %
 
   function setUp() public virtual {
     wbtc = new MockWrappedBTC("Wrapped BTC", "wBTC");
@@ -52,7 +52,7 @@ abstract contract PoolGasBase is Test {
     mrn = new MRN();
     pool = new Pool(tokens, 14400, 12, 1, FEE_NUM, address(0xBEEF), address(mrn), address(this));
 
-    // Marge large : aucun approve manquant ne doit fausser une mesure.
+    // Wide margin: no missing approve must skew a measurement.
     uint256 funding = SEED * 100;
     wbtc.mint(address(this), funding);
     cbbtc.mint(address(this), funding);
@@ -64,9 +64,9 @@ abstract contract PoolGasBase is Test {
   }
 }
 
-/// Pool vierge. Le premier dépôt fait passer les trois emplacements de réserve
-/// de zéro à une valeur non nulle : écriture au tarif plein, payée une seule
-/// fois dans la vie du pool.
+/// Blank pool. The first deposit moves the three reserve slots
+/// from zero to a non-zero value: a full-price write, paid only
+/// once in the life of the pool.
 contract PoolGasEmptyPool is PoolGasBase {
 
   function test_gas_AddLiquidity() public {
@@ -75,8 +75,8 @@ contract PoolGasEmptyPool is PoolGasBase {
   }
 }
 
-/// Pool amorcé et équilibré. C'est l'état nominal du protocole, et donc la
-/// série de chiffres qui représente l'usage réel.
+/// Seeded and balanced pool. This is the protocol's nominal state, hence the
+/// series of figures that represents real usage.
 contract PoolGasSeededPool is PoolGasBase {
 
   uint256 internal halfShares;
@@ -87,10 +87,10 @@ contract PoolGasSeededPool is PoolGasBase {
     pool.addLiquidity(0, SEED, 0);
     allShares = pool.balanceOf(address(this));
     halfShares = allShares / 2;
-    // setFee est désormais le levier du gestionnaire du mandat courant, dans
-    // sa fenêtre de priorité : la mise en situation consiste donc à se faire
-    // désigner gestionnaire de l'epoch 1, puis à se placer sur sa première
-    // seconde. L'offset dans l'epoch vaut alors 0, strictement sous
+    // setFee is now the lever of the current mandate's manager, within
+    // its priority window: the setup therefore consists in getting
+    // designated manager of epoch 1, then positioning on its first
+    // second. The offset in the epoch is then 0, strictly below
     // PRIORITY_WINDOW.
     pool.setManager(1, address(this));
     vm.warp(pool.GENESIS() + pool.EPOCH_DURATION());
@@ -101,15 +101,15 @@ contract PoolGasSeededPool is PoolGasBase {
     assertGt(minted, 0);
   }
 
-  /// Retrait partiel : les trois réserves restent non nulles après coup.
+  /// Partial withdrawal: the three reserves stay non-zero afterwards.
   function test_gas_RemoveLiquidity_Partial() public {
     uint256[3] memory out = pool.removeLiquidity(halfShares, [uint256(0), 0, 0]);
     assertGt(out[0], 0);
   }
 
-  /// Retrait de la totalité des parts du déposant. Les réserves tombent au
-  /// résidu correspondant aux parts brûlées vers l'adresse morte, sans jamais
-  /// atteindre zéro : aucun remboursement de remise à zéro n'est déclenché.
+  /// Withdrawal of the depositor's entire share balance. Reserves fall to the
+  /// residue matching the shares burned to the dead address, never
+  /// reaching zero: no zero-reset refund is triggered.
   function test_gas_RemoveLiquidity_Full() public {
     uint256[3] memory out = pool.removeLiquidity(allShares, [uint256(0), 0, 0]);
     assertGt(out[0], 0);
@@ -120,24 +120,24 @@ contract PoolGasSeededPool is PoolGasBase {
     assertGt(out, 0);
   }
 
-  /// Seule fonction d'administration. Pas d'assertion : elle revert si elle
-  /// échoue, le test échoue avec elle.
+  /// Only admin function. No assertion: it reverts if it
+  /// fails, the test fails with it.
   function test_gas_SetFee() public {
     pool.setFee(3);
   }
 }
 
-/// Même pool, déséquilibré par un échange préalable : les trois réserves
-/// diffèrent, la boucle de rééchelonnement d'addLiquidity travaille sur des
-/// ratios non triviaux.
+/// Same pool, unbalanced by a prior swap: the three reserves
+/// differ, addLiquidity's rescaling loop works on
+/// non-trivial ratios.
 ///
-/// N'y figurent que les deux fonctions dont on pouvait croire que le
-/// déséquilibre change le coût. Vérifié : il ne le change pas, le gaz dépend
-/// des opérations effectuées, pas des valeurs manipulées, et les emplacements
-/// de stockage sont déjà non nuls dans les deux états. Les autres scénarios ont
-/// été retirés d'ici après avoir donné des chiffres identiques au pool
-/// équilibré : deux entrées qui bougent toujours ensemble sont du bruit dans
-/// une revue de différences.
+/// Only the two functions listed here were suspected of having their cost
+/// changed by the imbalance. Verified: it does not, gas depends
+/// on the operations performed, not on the values handled, and storage
+/// slots are already non-zero in both states. The other scenarios were
+/// removed from here after giving figures identical to the balanced
+/// pool: two entries that always move together are noise in
+/// a diff review.
 contract PoolGasImbalancedPool is PoolGasBase {
 
   function setUp() public override {

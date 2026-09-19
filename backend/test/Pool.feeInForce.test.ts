@@ -1,51 +1,51 @@
-// Suite fonctionnelle TypeScript pour Pool.feeInForce().
+// Functional TypeScript suite for Pool.feeInForce().
 //
-// AVERTISSEMENT, a lire avant le reste du fichier : CETTE COUCHE NE PEUT PAS
-// DISTINGUER feeInForce() D'UNE CONSTANTE.
+// WARNING, to be read before the rest of the file: THIS LAYER CANNOT
+// DISTINGUISH feeInForce() FROM A CONSTANT.
 //
-// La raison tient en deux faits, et elle vaut pour CE FICHIER, qui n'appelle
-// jamais setFee. D'une part, lastSetFeeEpoch n'est ecrit que par setFee, que
-// rien ici ne declenche : il reste donc a 0 d'un bout a l'autre. D'autre part,
-// pendant l'epoch 0 — la seule ou la comparaison du ternaire puisse alors etre
-// vraie — feeNum vaut exactement NOMINAL_FEE_NUM, pose par le constructeur.
-// La branche "mandat courant" du ternaire n'est donc jamais prise ici avec une
-// valeur qui la distingue de l'autre branche. Un contrat dont feeInForce()
-// serait ecrit `return NOMINAL_FEE_NUM` passerait ce fichier a l'identique, du
-// premier au dernier `it`.
+// The reason comes down to two facts, and it holds for THIS FILE, which never calls
+// setFee. First, lastSetFeeEpoch is written only by setFee, which
+// nothing here triggers: it therefore stays at 0 throughout. Second,
+// during epoch 0, the only one where the ternary comparison could then be
+// true, feeNum is exactly NOMINAL_FEE_NUM, set by the constructor.
+// The "current mandate" branch of the ternary is therefore never taken here with a
+// value that distinguishes it from the other branch. A contract whose feeInForce()
+// were written `return NOMINAL_FEE_NUM` would pass this file identically, from
+// the first to the last `it`.
 //
-// Depuis que setFee est passe au gestionnaire du mandat courant, une route ABI
-// legitime existe pour ecrire lastSetFeeEpoch (setManager, puis setFee dans la
-// fenetre de priorite du mandat) ; elle appartient a la suite de setFee, pas a
-// celle-ci, dont le perimetre reste la LECTURE par un tiers.
+// Since setFee has been handed to the manager of the current mandate, a legitimate
+// ABI route exists to write lastSetFeeEpoch (setManager, then setFee within the
+// priority window of the mandate); it belongs to the setFee suite, not to
+// this one, whose scope remains the READ by a third party.
 //
-// La preuve vit donc ailleurs, dans test/Pool.feeInForce.t.sol : elle y est
-// obtenue en forgeant le slot partage par vm.store, seul moyen d'exhiber un
-// etat ou les deux branches rendent des valeurs differentes. Un lecteur qui
-// ne verrait que le present fichier conclurait a une couverture en
-// trompe-l'oeil, et il aurait raison — c'est pour cela que l'avertissement
-// ouvre le fichier plutot que de se cacher plus bas.
+// The proof therefore lives elsewhere, in test/Pool.feeInForce.t.sol: it is
+// obtained there by forging the shared slot with vm.store, the only way to exhibit a
+// state where the two branches return different values. A reader who
+// saw only the present file would conclude there is coverage in
+// appearance only, and they would be right: this is why the warning
+// opens the file rather than hiding further down.
 //
-// Ce que cette couche-ci couvre, et qui a sa valeur propre : la LECTURE par
-// un tiers. Le front, et plus tard le bot d'enchere, appelleront feeInForce()
-// par eth_call a travers l'ABI generee, sans envoyer de transaction, pour
-// afficher ou anticiper le frais en vigueur. Meme justification que pour
-// test/Pool.currentEpoch.test.ts, dont ce fichier reprend la forme. Ce qui se
-// verifie ici est donc : que la fonction est bien exposee et lisible sans
-// transaction, qu'elle rend la valeur de deploiement du POOL INTERROGE et non
-// un nombre grave dans l'ABI (d'ou deux pools a nominaux differents, section
-// I.A), que le passage d'epoch ne demande aucun appel, et que la lecture ne
-// deplace rien, meme en pause.
+// What this layer covers, and which has its own value: the READ by
+// a third party. The front end, and later the auction bot, will call feeInForce()
+// by eth_call through the generated ABI, without sending a transaction, to
+// display or anticipate the fee in force. Same justification as for
+// test/Pool.currentEpoch.test.ts, whose form this file takes over. What is
+// checked here is therefore: that the function is indeed exposed and readable without a
+// transaction, that it returns the deployment value of the POOL QUERIED and not
+// a number engraved in the ABI (hence two pools with different nominals, section
+// I.A), that the epoch change requires no call, and that the read
+// moves nothing, even when paused.
 //
-// Hors perimetre, explicitement : setFee sous toutes ses formes (le legacy
-// onlyOwner a ete supprime, le setFee gestionnaire est couvert ailleurs), et
-// le chemin de frais de swap(), qui lit aujourd'hui feeNum BRUT et non
-// feeInForce() (Pool.sol:218). Cette divergence est connue et sa resolution
-// appartient a une etape ulterieure : aucun test de ce fichier ne l'epingle,
-// dans un sens ou dans l'autre.
+// Out of scope, explicitly: setFee in all its forms (the legacy
+// onlyOwner one was removed, the manager setFee is covered elsewhere), and
+// the fee path of swap(), which today reads the RAW feeNum and not
+// feeInForce() (Pool.sol:218). This divergence is known and its resolution
+// belongs to a later step: no test in this file pins it down,
+// in either direction.
 //
-// Voir test/README.md pour la demarche complete, la liste des cas limites
-// groupee par fonction, et pourquoi les fixtures ci-dessous sont dupliquees
-// depuis les sept autres fichiers plutot que partagees.
+// See test/README.md for the full approach, the list of edge cases
+// grouped by function, and why the fixtures below are duplicated
+// from the seven other files rather than shared.
 
 import { network } from "hardhat";
 import { describe, it } from "node:test";
@@ -54,41 +54,41 @@ import assert from "node:assert/strict";
 const { viem, networkHelpers } = await network.create();
 
 // ---------------------------------------------------------------------------
-// Constantes du contrat (dupliquees ici en dur : Pool.sol est fige pour cette
-// tache, on ne lit pas ces valeurs depuis le contrat).
+// Contract constants (hard-coded duplicates here: Pool.sol is frozen for this
+// task, these values are not read from the contract).
 // ---------------------------------------------------------------------------
 
-const DEFAULT_FEE_NUM = 5n; // _nominalFeeNum du deploiement de reference
+const DEFAULT_FEE_NUM = 5n; // _nominalFeeNum of the reference deployment
 const MIN_FEE_NUM = 1n; // _minFeeNum, cf. PoolTestBase.sol
 const EPOCH_DURATION = 14400n; // 4h, cf. build-auction.md 5.0 bis
 const PRIORITY_WINDOW = 12n; // cf. build-auction.md 5.0 bis
 
-// Le second nominal de la section I.A. Choisi tres loin de DEFAULT_FEE_NUM, et
-// sous la borne du constructeur : la garde FeeTooHigh exige
-// _nominalFeeNum * UNBALANCE_FACTOR <= MAX_FEE_NUM, soit 20 * 2 = 40 <= 50.
+// The second nominal of section I.A. Chosen very far from DEFAULT_FEE_NUM, and
+// under the constructor bound: the FeeTooHigh guard requires
+// _nominalFeeNum * UNBALANCE_FACTOR <= MAX_FEE_NUM, i.e. 20 * 2 = 40 <= 50.
 const ALTERNATE_FEE_NUM = 20n;
 
-// Amorcage de la fixture des sections III.A et III.B : 100 unites a 8
-// decimales sur chaque jambe, exactement l'amorcage de Pool.pause.test.ts et
-// de Pool.currentEpoch.test.ts.
+// Seeding of the fixture of sections III.A and III.B: 100 units at 8
+// decimals on each leg, exactly the seeding of Pool.pause.test.ts and
+// of Pool.currentEpoch.test.ts.
 const SEED_AMOUNT = 100n * 10n ** 8n; // 1e10
 
-// L'epoch lointaine de la section II.B. Choisie loin du premier basculement
-// pour montrer que le repli sur le nominal ne tient pas au premier tour de
-// compteur.
+// The far epoch of section II.B. Chosen far from the first rollover
+// to show that the fallback to the nominal does not hold only on the first turn of the
+// counter.
 const FAR_EPOCH = 42n;
 
 // ---------------------------------------------------------------------------
-// Fixtures et helpers
+// Fixtures and helpers
 //
-// Dupliques depuis Pool.currentEpoch.test.ts et Pool.constructor.test.ts,
-// deliberement. Ce fichier ouvre sa propre connexion reseau via
-// network.create() : la partager avec les autres fichiers reviendrait a
-// partager l'etat blockchain et le cache de loadFixture entre des suites qui
-// doivent pouvoir tourner, echouer et evoluer separement (voir
-// test/README.md). Rien n'est importe depuis un autre fichier de test, y
-// compris le deployPoolWith de Pool.constructor.test.ts, dont l'approche est
-// reprise mais reecrite en local.
+// Duplicated from Pool.currentEpoch.test.ts and Pool.constructor.test.ts,
+// deliberately. This file opens its own network connection via
+// network.create(): sharing it with the other files would mean
+// sharing the blockchain state and the loadFixture cache between suites that
+// must be able to run, fail and evolve separately (see
+// test/README.md). Nothing is imported from another test file, including
+// the deployPoolWith of Pool.constructor.test.ts, whose approach is
+// taken over but rewritten locally.
 // ---------------------------------------------------------------------------
 
 async function deployTokensFixture() {
@@ -106,10 +106,10 @@ async function deployTokensFixture() {
 
 type TokensFixture = Awaited<ReturnType<typeof deployTokensFixture>>;
 
-// Deploie un pool sur des jetons deja en place, en laissant l'appelant choisir
-// le nominal. C'est ce parametre-la qui est le sujet de la section I.A : une
-// lecture qui rendrait le meme nombre pour deux nominaux distincts serait une
-// constante, pas une lecture d'etat.
+// Deploys a pool on already-existing tokens, letting the caller choose
+// the nominal. This parameter is the subject of section I.A: a
+// read that returned the same number for two distinct nominals would be a
+// constant, not a state read.
 async function deployPoolWith(base: TokensFixture, nominalFeeNum: bigint) {
   const mrn = await viem.deployContract("MRN", []);
   return viem.deployContract("Pool", [
@@ -124,13 +124,13 @@ async function deployPoolWith(base: TokensFixture, nominalFeeNum: bigint) {
   ]);
 }
 
-// Le deploiement de reference, celui que porte le reste de la suite.
+// The reference deployment, the one carried by the rest of the suite.
 async function deployPoolFixture() {
   const base = await deployTokensFixture();
   const pool = await deployPoolWith(base, DEFAULT_FEE_NUM);
 
-  // GENESIS est lu SUR LA CHAINE, jamais recalcule depuis l'horloge du test :
-  // c'est l'ancre de toutes les dates de ce fichier.
+  // GENESIS is read ON CHAIN, never recomputed from the test clock:
+  // it is the anchor of all the dates of this file.
   const genesis = await pool.read.GENESIS();
 
   return { ...base, pool, genesis };
@@ -138,9 +138,9 @@ async function deployPoolFixture() {
 
 type PoolFixture = Awaited<ReturnType<typeof deployPoolFixture>>;
 
-// Pool amorce a montants egaux (1e10 sur chaque reserve), puis mis en pause
-// par son owner. Sert aux deux sections qui interrogent l'independance de la
-// vue vis-a-vis de l'etat du pool.
+// Pool seeded with equal amounts (1e10 on each reserve), then paused
+// by its owner. Serves the two sections that examine the independence of the
+// view from the pool state.
 async function deploySeededPausedPoolFixture() {
   const base = await deployPoolFixture();
 
@@ -159,21 +159,21 @@ async function deploySeededPausedPoolFixture() {
   return base;
 }
 
-// Place le prochain bloc EXACTEMENT sur `timestamp`, puis le mine.
+// Places the next block EXACTLY on `timestamp`, then mines it.
 //
-// Pourquoi setNextBlockTimestamp + mine plutot que time.increase(delta) : la
-// cible est absolue, donc l'assertion porte sur la date que le commentaire
-// annonce, sans deriver de la seconde consommee par chaque transaction
-// precedente. Miner un bloc VIDE n'est pas envoyer une transaction : c'est
-// precisement ce que la section II veut montrer, le repli sur le nominal ne
-// coute aucun appel a personne.
+// Why setNextBlockTimestamp + mine rather than time.increase(delta): the
+// target is absolute, so the assertion bears on the date that the comment
+// announces, without drifting by the second consumed by each preceding
+// transaction. Mining an EMPTY block is not sending a transaction: this is
+// precisely what section II wants to show, the fallback to the nominal
+// costs nobody a call.
 async function warpTo(timestamp: bigint) {
   await networkHelpers.time.setNextBlockTimestamp(timestamp);
   await networkHelpers.mine();
 }
 
-// Lit tout l'etat du pool qu'une ecriture clandestine dans feeInForce()
-// pourrait deplacer. Sert a la section III.A.
+// Reads all the pool state that a clandestine write in feeInForce()
+// could move. Serves section III.A.
 async function readMutableState(pool: PoolFixture["pool"]) {
   return {
     reserves: [
@@ -193,19 +193,19 @@ const bigintReplacer = (_key: string, value: unknown) =>
 describe("Pool.feeInForce", async function () {
 
   // ---------------------------------------------------------------------------
-  // I] La valeur rendue au deploiement
+  // I] The value returned at deployment
   // ---------------------------------------------------------------------------
 
-  describe("I] La valeur rendue au deploiement", function () {
-    describe("A) Le nominal passe au constructeur, sur deux pools distincts", function () {
-      // Les deux `it` de cette sous-section se lisent ENSEMBLE. Chacun seul
-      // montre un nombre ; la paire montre que ce nombre suit l'argument du
-      // constructeur du pool interroge, et n'est donc pas grave dans l'ABI ni
-      // partage entre deploiements. C'est la seule chose que cette couche
-      // puisse dire contre l'hypothese de la constante, et elle est faible :
-      // NOMINAL_FEE_NUM etant lui-meme un immuable pose par le constructeur,
-      // un `return NOMINAL_FEE_NUM` passerait aussi ces deux tests.
-      it("un pool deploye a _nominalFeeNum = 5 rend 5", async function () {
+  describe("I] The value returned at deployment", function () {
+    describe("A) The nominal passed to the constructor, on two distinct pools", function () {
+      // The two `it` of this subsection are read TOGETHER. Each alone
+      // shows a number; the pair shows that this number follows the argument of the
+      // constructor of the pool queried, and is therefore neither engraved in the ABI nor
+      // shared between deployments. It is the only thing that this layer
+      // can say against the constant hypothesis, and it is weak:
+      // NOMINAL_FEE_NUM being itself an immutable set by the constructor,
+      // a `return NOMINAL_FEE_NUM` would also pass these two tests.
+      it("a pool deployed with _nominalFeeNum = 5 returns 5", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
         const pool = await deployPoolWith(base, DEFAULT_FEE_NUM);
 
@@ -213,11 +213,11 @@ describe("Pool.feeInForce", async function () {
         assert.equal(
           fee,
           DEFAULT_FEE_NUM,
-          `feeInForce() vaut ${fee} au deploiement, attendu ${DEFAULT_FEE_NUM} (_nominalFeeNum du constructeur)`,
+          `feeInForce() is ${fee} at deployment, expected ${DEFAULT_FEE_NUM} (_nominalFeeNum of the constructor)`,
         );
       });
 
-      it("un pool deploye a _nominalFeeNum = 20 rend 20", async function () {
+      it("a pool deployed with _nominalFeeNum = 20 returns 20", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
         const pool = await deployPoolWith(base, ALTERNATE_FEE_NUM);
 
@@ -225,76 +225,76 @@ describe("Pool.feeInForce", async function () {
         assert.equal(
           fee,
           ALTERNATE_FEE_NUM,
-          `feeInForce() vaut ${fee} sur un pool deploye a ${ALTERNATE_FEE_NUM}, attendu ${ALTERNATE_FEE_NUM} : la vue suit l'argument du constructeur, elle n'est pas gravee dans l'ABI`,
+          `feeInForce() is ${fee} on a pool deployed with ${ALTERNATE_FEE_NUM}, expected ${ALTERNATE_FEE_NUM}: the view follows the constructor argument, it is not engraved in the ABI`,
         );
       });
     });
 
-    describe("B) Accord avec le getter brut feeNum()", function () {
-      it("a l'epoch 0, feeInForce() et feeNum() rendent la meme valeur", async function () {
-        // AUDIT F7 : depuis la sentinelle, lastSetFeeEpoch
-        // (type(uint32).max) DIFFERE de currentEpoch() (0) des l'epoch 0,
-        // et le ternaire prend sa seconde branche, le nominal. Comme le
-        // constructeur a pose feeNum = NOMINAL_FEE_NUM, les deux branches
-        // coincident : cet accord ne dit donc PAS quelle branche a ete prise.
-        // Ce qu'il fige, c'est qu'un front qui lirait l'un ou l'autre getter
-        // pendant la premiere epoch afficherait le meme chiffre.
+    describe("B) Agreement with the raw getter feeNum()", function () {
+      it("at epoch 0, feeInForce() and feeNum() return the same value", async function () {
+        // AUDIT F7: since the sentinel, lastSetFeeEpoch
+        // (type(uint32).max) DIFFERS from currentEpoch() (0) from epoch 0,
+        // and the ternary takes its second branch, the nominal. Since the
+        // constructor set feeNum = NOMINAL_FEE_NUM, the two branches
+        // coincide: this agreement therefore does NOT say which branch was taken.
+        // What it locks in is that a front end reading either getter
+        // during the first epoch would display the same figure.
         const { pool } = await networkHelpers.loadFixture(deployPoolFixture);
 
         const [fee, raw] = [await pool.read.feeInForce(), await pool.read.feeNum()];
         assert.equal(
           fee,
           BigInt(raw),
-          `feeInForce() vaut ${fee} et feeNum() vaut ${raw} a l'epoch 0, attendu deux fois la meme valeur`,
+          `feeInForce() is ${fee} and feeNum() is ${raw} at epoch 0, expected the same value twice`,
         );
       });
     });
 
-    describe("C) lastSetFeeEpoch est lisible par l'ABI", function () {
-      it("lastSetFeeEpoch() vaut la sentinelle type(uint32).max au deploiement", async function () {
-        // AUDIT F7. Le constructeur pose desormais la sentinelle « aucun
-        // tarif de mandat n'a jamais ete pose ». Avant, il ne l'ecrivait
-        // pas et le champ restait a la valeur par defaut du slot, 0 —
-        // qui est un numero d'epoch REEL et coincide avec l'epoch 0 : le
-        // gestionnaire du premier mandat recevait FeeAlreadySetThisEpoch
-        // sans avoir rien ecrit.
+    describe("C) lastSetFeeEpoch is readable through the ABI", function () {
+      it("lastSetFeeEpoch() is the sentinel type(uint32).max at deployment", async function () {
+        // AUDIT F7. The constructor now sets the sentinel "no
+        // mandate fee has ever been set". Before, it did not
+        // write it and the field stayed at the slot default value, 0,
+        // which is a REAL epoch number and coincides with epoch 0: the
+        // manager of the first mandate received FeeAlreadySetThisEpoch
+        // without having written anything.
         //
-        // Ce test fige deux choses a la fois : que le champ est bien
-        // expose en public — le front en aura besoin pour savoir si le
-        // mandat courant a deja pose son frais — et que sa valeur de
-        // depart est hors du domaine des epochs atteignables.
+        // This test locks in two things at once: that the field is indeed
+        // exposed as public, which the front end will need to know whether the
+        // current mandate has already set its fee, and that its starting
+        // value is outside the domain of reachable epochs.
         const { pool } = await networkHelpers.loadFixture(deployPoolFixture);
 
         const lastSetFeeEpoch = await pool.read.lastSetFeeEpoch();
         assert.equal(
           BigInt(lastSetFeeEpoch),
           2n ** 32n - 1n,
-          `lastSetFeeEpoch() vaut ${lastSetFeeEpoch} au deploiement, attendu ${2n ** 32n - 1n} (sentinelle type(uint32).max)`,
+          `lastSetFeeEpoch() is ${lastSetFeeEpoch} at deployment, expected ${2n ** 32n - 1n} (sentinel type(uint32).max)`,
         );
       });
     });
   });
 
   // ---------------------------------------------------------------------------
-  // II] Le repli sur le nominal quand l'epoch a tourne
+  // II] The fallback to the nominal when the epoch has rolled over
   //
-  // Ce que ces deux `it` montrent DEPUIS L'EXTERIEUR : le temps passe, plus
-  // aucun frais de mandat n'est en vigueur, et personne n'a rien envoye. Ils
-  // ne montrent pas que la vue a bascule — sur l'etat actuel du contrat, elle
-  // rendait deja le nominal a l'epoch 0. La bascule elle-meme est prouvee dans
+  // What these two `it` show FROM THE OUTSIDE: time passes, no mandate
+  // fee is in force any more, and nobody sent anything. They do
+  // not show that the view switched: on the current state of the contract, it
+  // already returned the nominal at epoch 0. The rollover itself is proven in
   // test/Pool.feeInForce.t.sol, section III.
   // ---------------------------------------------------------------------------
 
-  describe("II] Le repli sur le nominal quand l'epoch a tourne", function () {
-    describe("A) L'epoch 1", function () {
-      it("a GENESIS + EPOCH_DURATION, feeInForce() rend NOMINAL_FEE_NUM sans qu'aucune transaction ait ete envoyee", async function () {
-        // Calcul a la main : (GENESIS + 14400 - GENESIS) / 14400 = 1, donc
-        // lastSetFeeEpoch differe de currentEpoch() (1) et le ternaire prend
-        // sa seconde branche. AUDIT F7 : lastSetFeeEpoch vaut la sentinelle
-        // type(uint32).max au deploiement, non plus 0 ; la conclusion ne
-        // change pas, la sentinelle ne vaut aucune epoch atteignable. Le seul bloc mine entre le deploiement et
-        // la lecture est VIDE : aucun appelant n'a eu a payer un SSTORE de
-        // remise a zero, ce qui est toute la raison d'etre du reset paresseux.
+  describe("II] The fallback to the nominal when the epoch has rolled over", function () {
+    describe("A) Epoch 1", function () {
+      it("at GENESIS + EPOCH_DURATION, feeInForce() returns NOMINAL_FEE_NUM without any transaction having been sent", async function () {
+        // Worked by hand: (GENESIS + 14400 - GENESIS) / 14400 = 1, so
+        // lastSetFeeEpoch differs from currentEpoch() (1) and the ternary takes
+        // its second branch. AUDIT F7: lastSetFeeEpoch is the sentinel
+        // type(uint32).max at deployment, no longer 0; the conclusion does not
+        // change, the sentinel equals no reachable epoch. The only block mined between deployment and
+        // the read is EMPTY: no caller had to pay a SSTORE
+        // resetting to zero, which is the whole point of the lazy reset.
         const { pool, genesis } = await networkHelpers.loadFixture(deployPoolFixture);
 
         await warpTo(genesis + EPOCH_DURATION);
@@ -303,18 +303,18 @@ describe("Pool.feeInForce", async function () {
         assert.equal(
           fee,
           DEFAULT_FEE_NUM,
-          `feeInForce() vaut ${fee} a l'epoch 1, attendu ${DEFAULT_FEE_NUM} (NOMINAL_FEE_NUM)`,
+          `feeInForce() is ${fee} at epoch 1, expected ${DEFAULT_FEE_NUM} (NOMINAL_FEE_NUM)`,
         );
       });
     });
 
-    describe("B) Une epoch lointaine", function () {
-      it("au milieu de l'epoch 42, feeInForce() rend encore NOMINAL_FEE_NUM", async function () {
-        // Calcul a la main : GENESIS + 42 * 14400 + 7200 = GENESIS + 612000,
-        //   612000 / 14400 = 42,5 -> 42 en division entiere.
-        // Quarante-deux epochs sans le moindre appel, et la vue rend toujours
-        // une valeur exploitable : la propriete ne tient pas au premier tour
-        // de compteur, et elle ne se degrade pas avec le temps ecoule.
+    describe("B) A far epoch", function () {
+      it("in the middle of epoch 42, feeInForce() still returns NOMINAL_FEE_NUM", async function () {
+        // Worked by hand: GENESIS + 42 * 14400 + 7200 = GENESIS + 612000,
+        //   612000 / 14400 = 42.5 -> 42 in integer division.
+        // Forty-two epochs without the slightest call, and the view still returns
+        // a usable value: the property does not hold only on the first turn
+        // of the counter, and it does not degrade with elapsed time.
         const { pool, genesis } = await networkHelpers.loadFixture(deployPoolFixture);
 
         await warpTo(genesis + FAR_EPOCH * EPOCH_DURATION + EPOCH_DURATION / 2n);
@@ -323,30 +323,30 @@ describe("Pool.feeInForce", async function () {
         assert.equal(
           fee,
           DEFAULT_FEE_NUM,
-          `feeInForce() vaut ${fee} au milieu de l'epoch ${FAR_EPOCH}, attendu ${DEFAULT_FEE_NUM} (NOMINAL_FEE_NUM)`,
+          `feeInForce() is ${fee} in the middle of epoch ${FAR_EPOCH}, expected ${DEFAULT_FEE_NUM} (NOMINAL_FEE_NUM)`,
         );
       });
     });
   });
 
   // ---------------------------------------------------------------------------
-  // III] Proprietes de la lecture
+  // III] Properties of the read
   // ---------------------------------------------------------------------------
 
-  describe("III] Proprietes de la lecture", function () {
-    describe("A) La lecture n'a aucun effet de bord", function () {
-      it("appeler feeInForce() ne deplace aucune valeur lisible du contrat", async function () {
-        // feeInForce() est declaree `view` (Pool.sol:134), donc le compilateur
-        // interdit deja l'ecriture. Ce que ce test ajoute est l'observation
-        // depuis l'exterieur, la seule que le front puisse faire : sur un pool
-        // amorce, donc avec un etat non trivial a deplacer, reserves, feeNum,
-        // lastSetFeeEpoch et totalSupply sont identiques avant et apres
-        // plusieurs lectures separees par un saut d'epochs.
+  describe("III] Properties of the read", function () {
+    describe("A) The read has no side effect", function () {
+      it("calling feeInForce() moves no readable value of the contract", async function () {
+        // feeInForce() is declared `view` (Pool.sol:134), so the compiler
+        // already forbids writing. What this test adds is the observation
+        // from outside, the only one the front end can make: on a seeded
+        // pool, hence with a non-trivial state to move, reserves, feeNum,
+        // lastSetFeeEpoch and totalSupply are identical before and after
+        // several reads separated by a jump of epochs.
         //
-        // Le point pratique derriere : la lecture part en eth_call, elle ne
-        // coute rien. Une vue qui aurait perdu son `view` exigerait une
-        // transaction, et le bot d'enchere paierait du gas pour lire le frais
-        // avant chaque decision.
+        // The practical point behind it: the read goes out as an eth_call, it
+        // costs nothing. A view that had lost its `view` would require a
+        // transaction, and the auction bot would pay gas to read the fee
+        // before each decision.
         const { pool, genesis } = await networkHelpers.loadFixture(deploySeededPausedPoolFixture);
 
         const before = await readMutableState(pool);
@@ -359,31 +359,31 @@ describe("Pool.feeInForce", async function () {
         assert.deepEqual(
           after,
           before,
-          `etat apres lectures=${JSON.stringify(after, bigintReplacer)}, attendu identique a avant=${JSON.stringify(before, bigintReplacer)}`,
+          `state after reads=${JSON.stringify(after, bigintReplacer)}, expected identical to before=${JSON.stringify(before, bigintReplacer)}`,
         );
       });
     });
 
-    describe("B) La pause ne change pas la valeur rendue", function () {
-      it("sur un pool en pause, feeInForce() rend la meme valeur qu'hors pause", async function () {
-        // CHOIX DE CONCEPTION, pas un oubli. feeInForce() ne porte pas
-        // whenNotPaused, contrairement a addLiquidity et swap (Pool.sol:163,
-        // Pool.sol:215). Une vue gardee par la pause serait d'ailleurs une
-        // faute : la pause arrete ce qui DEPLACE de la valeur, elle n'a aucune
-        // raison d'aveugler un front ou un bot qui veut afficher, ou archiver,
-        // le frais en vigueur pendant l'incident. Le meme raisonnement vaut
-        // pour currentEpoch(), dont l'horloge continue de defiler en pause
-        // (voir Pool.currentEpoch.test.ts, III.B).
+    describe("B) The pause does not change the returned value", function () {
+      it("on a paused pool, feeInForce() returns the same value as unpaused", async function () {
+        // DESIGN CHOICE, not an oversight. feeInForce() does not carry
+        // whenNotPaused, unlike addLiquidity and swap (Pool.sol:163,
+        // Pool.sol:215). A view guarded by the pause would moreover be a
+        // fault: the pause stops what MOVES value, it has no
+        // reason to blind a front end or a bot that wants to display, or archive,
+        // the fee in force during the incident. The same reasoning holds
+        // for currentEpoch(), whose clock keeps rolling while paused
+        // (see Pool.currentEpoch.test.ts, III.B).
         const { pool } = await networkHelpers.loadFixture(deploySeededPausedPoolFixture);
 
         const paused = await pool.read.paused();
-        assert.equal(paused, true, `la fixture devrait partir en pause, paused() vaut ${paused}`);
+        assert.equal(paused, true, `the fixture should start paused, paused() is ${paused}`);
 
         const fee = await pool.read.feeInForce();
         assert.equal(
           fee,
           DEFAULT_FEE_NUM,
-          `feeInForce() vaut ${fee} sur un pool en pause, attendu ${DEFAULT_FEE_NUM} : la vue reste lisible en pause`,
+          `feeInForce() is ${fee} on a paused pool, expected ${DEFAULT_FEE_NUM}: the view stays readable while paused`,
         );
       });
     });

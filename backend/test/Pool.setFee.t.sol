@@ -5,70 +5,70 @@ import {Test} from "forge-std/Test.sol";
 import {PoolTestBase} from "./PoolTestBase.sol";
 import {Pool} from "../contracts/Pool.sol";
 
-// Couche Solidity de setFee, et la seule qui reponde a "pour N'IMPORTE QUELLE
-// entree".
+// Solidity layer of setFee, and the only one that answers "for ANY
+// input".
 //
-// setFee (Pool.sol:152-175) est une fonction a quatre gardes et trois
-// parametres implicites : QUI appelle, QUAND il appelle, et AVEC QUOI. La
-// couche TypeScript (test/Pool.setFee.test.ts) epingle des points choisis sur
-// chacun de ces trois axes — le gestionnaire nominal, la seconde exacte de la
-// frontiere, les deux bornes de la bande — parce que c'est le parcours reel
-// qu'elle interroge. Elle ne peut pas balayer un domaine : chaque tirage y
-// couterait une transaction et un aller-retour RPC.
+// setFee (Pool.sol:152-175) is a function with four guards and three
+// implicit parameters: WHO calls, WHEN they call, and WITH WHAT. The
+// TypeScript layer (test/Pool.setFee.test.ts) pins chosen points on each of
+// these three axes (the nominal manager, the exact second of the boundary,
+// the two ends of the band) because it queries the real journey. It cannot
+// sweep a domain: each draw there would cost a transaction and an RPC
+// round trip.
 //
-// Ce fichier balaye. Cinq axes, un par contrat, et chacun formule une
-// EQUIVALENCE plutot qu'un exemple :
+// This file sweeps. Five axes, one per contract, and each states an
+// EQUIVALENCE rather than an example:
 //
-//   I]   la bande accepte tout ce qui est dedans, exactement ;
-//   II]  elle refuse tout ce qui est dehors, des deux cotes ;
-//   III] la garde d'acces refuse toute adresse qui n'est pas le gestionnaire
-//        du mandat courant ;
-//   IV]  la fenetre laisse passer si et seulement si l'offset dans l'epoch est
-//        strictement inferieur a PRIORITY_WINDOW ;
-//   V]   le mecanisme entier ne tient a aucune epoch particuliere.
+//   I]   the band accepts everything inside it, exactly;
+//   II]  it rejects everything outside it, on both sides;
+//   III] the access guard rejects every address that is not the manager
+//        of the current mandate;
+//   IV]  the window lets a call through if and only if the offset in the epoch is
+//        strictly below PRIORITY_WINDOW;
+//   V]   the whole mechanism depends on no particular epoch.
 //
-// Le piege du domaine vide est traite explicitement partout : un fuzz dont le
-// `bound` produit un intervalle vide passe en vert sans rien eprouver. Sous
-// MIN_FEE_NUM il n'y a qu'une seule valeur (zero, MIN_FEE_NUM valant 1 sur
-// cette fixture), donc ce cas-la est ecrit SANS fuzz, en dur — voir la section
+// The empty-domain trap is handled explicitly throughout: a fuzz whose
+// `bound` produces an empty interval goes green without exercising anything. Below
+// MIN_FEE_NUM there is only one value (zero, MIN_FEE_NUM being 1 on
+// this fixture), so that case is written WITHOUT fuzz, hardcoded: see section
 // II.
 //
-// Voir test/README.md pour la demarche complete et la liste des cas limites
-// groupee par fonction.
+// See test/README.md for the full approach and the list of edge cases
+// grouped by function.
 
 abstract contract SetFeeTestBase is Test, PoolTestBase {
 
-  // Le gestionnaire des mandats de ce fichier. Une adresse posee, distincte
-  // d'address(this) : le contrat de test est l'owner du pool, et confondre les
-  // deux roles ferait passer la garde d'acces pour la mauvaise raison.
+  //   The manager of the mandates in this file. A fixed address, distinct
+  // from address(this): the test contract is the pool's owner, and mixing the
+  // two roles would make the access guard pass for the wrong reason.
   address internal constant MANAGER = address(uint160(0xA11CE));
 
-  // La premiere epoch qu'un gestionnaire puisse recevoir. setManager exige
-  // `_epoch > currentEpoch()` (Pool.sol:129) et currentEpoch() vaut 0 au sortir
-  // de setUp : 1 est donc le plus petit mandat attribuable, et l'epoch 0 n'en
-  // aura jamais aucun.
+  //   The first epoch a manager can receive. setManager requires
+  // `_epoch > currentEpoch()` (Pool.sol:129) and currentEpoch() is 0 out of
+  // setUp: 1 is therefore the smallest assignable mandate, and epoch 0 will
+  // never have one.
   uint256 internal constant FIRST_MANDATE = 1;
 
-  // Place block.timestamp a `offset` secondes du debut de `epoch`. C'est la
-  // seule facon de viser la fenetre de priorite sans deriver : elle vaut douze
-  // secondes, et un saut relatif accumulerait les secondes consommees par les
-  // appels precedents.
+  //   Sets block.timestamp to `offset` seconds after the start of `epoch`. This is the
+  // only way to target the priority window without drift: it is twelve
+  // seconds long, and a relative jump would accumulate the seconds consumed
+  // by the previous calls.
   function _warpTo(uint256 epoch, uint256 offset) internal {
     vm.warp(pool.GENESIS() + epoch * pool.EPOCH_DURATION() + offset);
   }
 
-  // Le plafond du gestionnaire, derive comme le contrat le derive
-  // (Pool.sol:166) : MAX_FEE_NUM / UNBALANCE_FACTOR, soit 25 sur cette
-  // fixture. Jamais MAX_FEE_NUM, qui est le plafond de ce qu'un PRENEUR peut
-  // payer, pas de ce qu'un gestionnaire peut ecrire.
+  //   The manager's cap, derived as the contract derives it
+  // (Pool.sol:166): MAX_FEE_NUM / UNBALANCE_FACTOR, i.e. 25 on this
+  // fixture. Never MAX_FEE_NUM, which is the cap on what a TAKER can
+  // pay, not on what a manager can write.
   function _maxManagerFeeNum() internal view returns (uint256) {
     return pool.MAX_FEE_NUM() / pool.UNBALANCE_FACTOR();
   }
 
-  // L'erreur de bande, avec ses deux arguments, telle que le contrat la
-  // construit. Recomposee ici depuis les getters plutot que codee en dur : ce
-  // qui est verifie, c'est que setFee annonce SES bornes, pas que 1 et 25
-  // soient les bonnes valeurs — ca, c'est le sujet du constructeur.
+  //   The band error, with its two arguments, as the contract builds it.
+  // Recomposed here from the getters rather than hardcoded: what is checked
+  // is that setFee announces ITS bounds, not that 1 and 25 are the right
+  // values: that is the constructor's subject.
   function _feeOutOfBand() internal view returns (bytes memory) {
     return abi.encodeWithSelector(
       Pool.FeeOutOfBand.selector,
@@ -79,10 +79,10 @@ abstract contract SetFeeTestBase is Test, PoolTestBase {
 }
 
 // ---------------------------------------------------------------------------
-// I] Toute valeur DANS la bande est acceptee, et posee telle quelle
+// I] Every value INSIDE the band is accepted, and stored as is
 //
-// L'assertion porte sur feeNum() relu, jamais sur la seule absence de revert :
-// une fonction au corps vide passerait sans la relecture.
+// The assertion targets feeNum() read back, never the mere absence of a revert:
+// a function with an empty body would pass without the read-back.
 // ---------------------------------------------------------------------------
 
 contract SetFeeInBandFuzzTest is SetFeeTestBase {
@@ -94,9 +94,9 @@ contract SetFeeInBandFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzAnyFeeInsideTheBandIsWrittenVerbatim(uint256 rawFeeNum) public {
-    // Le domaine est [MIN_FEE_NUM, MAX_FEE_NUM / UNBALANCE_FACTOR] = [1, 25],
-    // vingt-cinq valeurs : non vide, et borne des DEUX cotes par ce que le
-    // contrat calcule, pas par des constantes recopiees.
+    // The domain is [MIN_FEE_NUM, MAX_FEE_NUM / UNBALANCE_FACTOR] = [1, 25],
+    // twenty-five values: non-empty, and bounded on BOTH sides by what the
+    // contract computes, not by copied constants.
     uint256 feeNum = bound(rawFeeNum, pool.MIN_FEE_NUM(), _maxManagerFeeNum());
 
     vm.prank(MANAGER);
@@ -105,14 +105,14 @@ contract SetFeeInBandFuzzTest is SetFeeTestBase {
     assertEq(
       uint256(pool.feeNum()),
       feeNum,
-      "toute valeur de la bande doit etre ecrite telle quelle par setFee"
+      "every value in the band must be written as is by setFee"
     );
   }
 
   function test_FuzzAnyFeeInsideTheBandStampsTheCurrentEpoch(uint256 rawFeeNum) public {
-    // Le jumeau du precedent sur l'autre moitie du slot partage. Sans lui, un
-    // setFee qui ecrirait feeNum mais oublierait lastSetFeeEpoch passerait le
-    // test ci-dessus, et le tarif pose serait invisible pour feeInForce().
+    // The twin of the previous one on the other half of the shared slot. Without it, a
+    // setFee that wrote feeNum but forgot lastSetFeeEpoch would pass the
+    // test above, and the stored fee would be invisible to feeInForce().
     uint256 feeNum = bound(rawFeeNum, pool.MIN_FEE_NUM(), _maxManagerFeeNum());
 
     vm.prank(MANAGER);
@@ -121,22 +121,22 @@ contract SetFeeInBandFuzzTest is SetFeeTestBase {
     assertEq(
       uint256(pool.lastSetFeeEpoch()),
       pool.currentEpoch(),
-      "setFee doit estampiller l'epoch courante, quelle que soit la valeur posee"
+      "setFee must stamp the current epoch, whatever the value set"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// II] Toute valeur HORS de la bande est refusee, des deux cotes
+// II] Every value OUTSIDE the band is rejected, on both sides
 //
-// Les deux cotes ne se traitent pas de la meme facon, et c'est le point de
-// methode de ce contrat. Au-dessus du plafond le domaine est immense
-// (26 .. type(uint256).max) et appelle le fuzz. En dessous de MIN_FEE_NUM il
-// ne contient qu'UNE valeur, zero, MIN_FEE_NUM valant 1 sur cette fixture :
-// un `bound(x, 0, MIN_FEE_NUM - 1)` y serait un fuzz de facade qui retirerait
-// toujours le meme nombre, et un `bound` sur une fixture ou MIN_FEE_NUM
-// vaudrait 0 produirait un intervalle VIDE, donc un test vert qui n'eprouve
-// rien. Le cas est donc ecrit en dur.
+// The two sides are not treated the same way, and that is this contract's
+// methodological point. Above the cap the domain is huge
+// (26 .. type(uint256).max) and calls for fuzz. Below MIN_FEE_NUM it
+// contains only ONE value, zero, MIN_FEE_NUM being 1 on this fixture:
+// a `bound(x, 0, MIN_FEE_NUM - 1)` there would be a facade fuzz that would
+// always draw the same number, and a `bound` on a fixture where MIN_FEE_NUM
+// were 0 would produce an EMPTY interval, hence a green test that exercises
+// nothing. The case is therefore hardcoded.
 // ---------------------------------------------------------------------------
 
 contract SetFeeOutOfBandFuzzTest is SetFeeTestBase {
@@ -148,10 +148,10 @@ contract SetFeeOutOfBandFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzAnyFeeAboveTheManagerCeilingReverts(uint256 rawFeeNum) public {
-    // Borne haute large et volontairement absurde : le plafond du type. La
-    // garde de Pool.sol:167 compare sans arithmetique intermediaire, donc rien
-    // ne deborde avant elle, et un tirage a type(uint256).max doit ressortir
-    // par la meme porte qu'un tirage a 26.
+    // Wide and deliberately absurd upper bound: the type's ceiling. The
+    // guard at Pool.sol:167 compares without intermediate arithmetic, so nothing
+    // overflows before it, and a draw at type(uint256).max must exit
+    // through the same door as a draw at 26.
     uint256 feeNum = bound(rawFeeNum, _maxManagerFeeNum() + 1, type(uint256).max);
 
     vm.expectRevert(_feeOutOfBand());
@@ -160,18 +160,18 @@ contract SetFeeOutOfBandFuzzTest is SetFeeTestBase {
   }
 
   function test_MaxFeeNumItselfIsAboveTheManagerCeilingAndReverts() public {
-    // LE cas de ce contrat. MAX_FEE_NUM (50) est le plafond de ce qu'un
-    // preneur peut payer, et il est le DOUBLE du plafond qu'un gestionnaire
-    // peut ecrire. Un setFee qui bornerait sur MAX_FEE_NUM au lieu de
-    // MAX_FEE_NUM / UNBALANCE_FACTOR passerait tous les autres tests de ce
-    // fichier — le fuzz ci-dessus le rattraperait, mais seulement sur une
-    // partie des tirages. Ici la valeur est posee, et elle est celle qu'une
-    // relecture distraite du contrat laisserait passer.
+    // THE case of this contract. MAX_FEE_NUM (50) is the cap on what a
+    // taker can pay, and it is DOUBLE the cap a manager
+    // can write. A setFee that bounded on MAX_FEE_NUM instead of
+    // MAX_FEE_NUM / UNBALANCE_FACTOR would pass every other test in this
+    // file: the fuzz above would catch it, but only on some
+    // of the draws. Here the value is set explicitly, and it is the one a careless
+    // reading of the contract would let through.
     //
-    // Le getter est lu AVANT d'armer expectRevert : le cheatcode porte sur le
-    // PROCHAIN appel, et un `pool.setFee(pool.MAX_FEE_NUM())` le ferait porter
-    // sur le staticcall du getter, qui ne revert pas. Le test echouerait alors
-    // sans avoir jamais appele setFee.
+    // The getter is read BEFORE arming expectRevert: the cheatcode applies to the
+    // NEXT call, and a `pool.setFee(pool.MAX_FEE_NUM())` would make it apply
+    // to the getter's staticcall, which does not revert. The test would then fail
+    // without ever having called setFee.
     uint256 takerCeiling = pool.MAX_FEE_NUM();
 
     vm.expectRevert(_feeOutOfBand());
@@ -180,14 +180,14 @@ contract SetFeeOutOfBandFuzzTest is SetFeeTestBase {
   }
 
   function test_ZeroIsBelowTheMinimumAndReverts() public {
-    // Le seul membre du domaine "sous MIN_FEE_NUM" sur cette fixture, d'ou
-    // l'absence de fuzz (voir l'entete du contrat). Il ferme la borne basse de
-    // la bande : un pool a frais nuls est un choix du CONSTRUCTEUR
-    // (Pool.constructor.test.ts IV.A), jamais une decision de gestionnaire.
-    // Garde de mise en place, pas une assertion de test : si un jour la
-    // fixture posait MIN_FEE_NUM a 0, ce test deviendrait un test de la bande
-    // BASSE valide, et il vaut mieux qu'il echoue franchement ici.
-    require(pool.MIN_FEE_NUM() == 1, "fixture: MIN_FEE_NUM doit valoir 1");
+    // The only member of the "below MIN_FEE_NUM" domain on this fixture, hence
+    // the absence of fuzz (see the contract header). It closes the lower bound of
+    // the band: a zero-fee pool is a CONSTRUCTOR choice
+    // (Pool.constructor.test.ts IV.A), never a manager decision.
+    // Setup guard, not a test assertion: if the
+    // fixture ever set MIN_FEE_NUM to 0, this test would become a test of the
+    // valid LOWER band, and it is better that it fails outright here.
+    require(pool.MIN_FEE_NUM() == 1, "fixture: MIN_FEE_NUM must equal 1");
 
     vm.expectRevert(_feeOutOfBand());
     vm.prank(MANAGER);
@@ -195,9 +195,9 @@ contract SetFeeOutOfBandFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzAnOutOfBandCallLeavesFeeNumUntouched(uint256 rawFeeNum) public {
-    // Le revert ne dit rien de l'etat : c'est la relecture qui le dit. Elle
-    // vaut surtout pour le slot partage, ou une ecriture partielle avant la
-    // garde serait invisible autrement.
+    // The revert says nothing about the state: the read-back does. It
+    // matters above all for the shared slot, where a partial write before the
+    // guard would be invisible otherwise.
     uint256 feeNum = bound(rawFeeNum, _maxManagerFeeNum() + 1, type(uint256).max);
 
     vm.expectRevert(_feeOutOfBand());
@@ -207,19 +207,19 @@ contract SetFeeOutOfBandFuzzTest is SetFeeTestBase {
     assertEq(
       uint256(pool.feeNum()),
       pool.NOMINAL_FEE_NUM(),
-      "un setFee hors bande ne doit rien ecrire : feeNum reste celui du constructeur"
+      "an out-of-band setFee must write nothing: feeNum stays the constructor's"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// III] Seule l'adresse du gestionnaire du mandat courant passe
+// III] Only the address of the current mandate's manager passes
 //
-// La garde d'acces (Pool.sol:153) compare a manager(), c'est-a-dire a
-// managerOf[currentEpoch()], et non a un role stocke une fois pour toutes.
-// Le fuzz balaie donc l'espace des adresses, l'owner du pool et le contrat de
-// test inclus : aucun des deux n'a de privilege ici, et c'est le fait le plus
-// contre-intuitif de la fonction.
+// The access guard (Pool.sol:153) compares against manager(), i.e. against
+// managerOf[currentEpoch()], and not a role stored once and for all.
+// The fuzz therefore sweeps the address space, the pool's owner and the test
+// contract included: neither has any privilege here, and that is the most
+// counter-intuitive fact about the function.
 // ---------------------------------------------------------------------------
 
 contract SetFeeCallerFuzzTest is SetFeeTestBase {
@@ -231,10 +231,10 @@ contract SetFeeCallerFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzAnyCallerOtherThanTheCurrentManagerReverts(address caller) public {
-    // Deux exclusions, et deux seulement. Le gestionnaire, parce que c'est
-    // justement celui qui doit passer. L'adresse du cheatcode, parce que
-    // vm.prank la refuse et que le test echouerait pour une raison qui n'a
-    // rien a voir avec le contrat.
+    // Two exclusions, and only two. The manager, because it is
+    // precisely the one that must pass. The cheatcode address, because
+    // vm.prank refuses it and the test would fail for a reason unrelated
+    // to the contract.
     vm.assume(caller != MANAGER);
     vm.assume(caller != address(vm));
 
@@ -244,12 +244,12 @@ contract SetFeeCallerFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzAManagerOfAnotherMandateIsRefusedDuringThisOne(address otherManager) public {
-    // Le cas qui distingue "gestionnaire" de "gestionnaire DU MANDAT
-    // COURANT". L'adresse tiree recoit un vrai mandat, pour l'epoch suivante,
-    // et appelle pendant celle-ci : elle est bien inscrite dans managerOf,
-    // mais pas a l'indice que manager() lit. Une garde qui balaierait le
-    // mapping au lieu de lire l'epoch courante passerait le test precedent et
-    // echouerait ici.
+    // The case that distinguishes "manager" from "manager OF THE CURRENT
+    // MANDATE". The drawn address receives a real mandate, for the next epoch,
+    // and calls during this one: it is indeed registered in managerOf,
+    // but not at the index manager() reads. A guard that swept the
+    // mapping instead of reading the current epoch would pass the previous test and
+    // fail here.
     vm.assume(otherManager != MANAGER);
     vm.assume(otherManager != address(0));
     vm.assume(otherManager != address(vm));
@@ -263,24 +263,24 @@ contract SetFeeCallerFuzzTest is SetFeeTestBase {
 }
 
 // ---------------------------------------------------------------------------
-// IV] La fenetre laisse passer si et SEULEMENT si l'offset est sous
+// IV] The window lets a call through if and ONLY if the offset is below
 //     PRIORITY_WINDOW
 //
-// Le test central est une EQUIVALENCE, et c'est delibere. Deux tests
-// unilateraux — "sous la fenetre ca passe", "au-dessus ca revert" — seraient
-// tous deux satisfaits par une fenetre placee ailleurs, tant qu'aucun tirage
-// ne tombe entre les deux bornes. Ici le MEME tirage decide de la branche
-// attendue, donc tout deplacement de la fenetre, dans un sens ou dans l'autre,
-// fait echouer une moitie.
+// The central test is an EQUIVALENCE, and that is deliberate. Two
+// one-sided tests ("below the window it passes", "above it reverts") would be
+// both satisfied by a window placed elsewhere, as long as no draw
+// falls between the two bounds. Here the SAME draw decides the expected
+// branch, so any shift of the window, in either direction,
+// makes one half fail.
 //
-// Le domaine de ce test central est volontairement ETROIT, [0,
-// 2 * PRIORITY_WINDOW], et c'est le point de methode du contrat. Fuzzer
-// l'epoch entiere donnerait douze tirages favorables sur quatorze mille : la
-// branche "l'appel passe" ne serait presque jamais executee, et le test
-// dirait "ca revert partout" en se croyant une equivalence. Un fuzz dont une
-// branche n'est atteinte qu'avec une probabilite negligeable n'est pas plus
-// probant qu'un fuzz au domaine vide. Le reste de l'epoch est balaye
-// separement, par un test unilateral qui n'a rien a prouver sur la frontiere.
+// The domain of this central test is deliberately NARROW, [0,
+// 2 * PRIORITY_WINDOW], and that is the contract's methodological point. Fuzzing
+// the whole epoch would give twelve favourable draws out of fourteen thousand: the
+// "call passes" branch would almost never execute, and the test
+// would say "it reverts everywhere" while believing itself an equivalence. A fuzz whose
+// branch is reached only with negligible probability is no more
+// convincing than a fuzz with an empty domain. The rest of the epoch is swept
+// separately, by a one-sided test that has nothing to prove about the boundary.
 // ---------------------------------------------------------------------------
 
 contract SetFeeWindowFuzzTest is SetFeeTestBase {
@@ -289,17 +289,17 @@ contract SetFeeWindowFuzzTest is SetFeeTestBase {
 
   function setUp() public override {
     super.setUp();
-    // Aucune nomination ici, contrairement aux trois contrats precedents : le
-    // second test de cette section pose son mandat sur une epoch fuzzee, et un
-    // mandat deja pose sur l'epoch 1 le ferait sortir en ManagerAlreadySet des
-    // que le tirage vaudrait 1.
+    // No nomination here, unlike the three previous contracts: the
+    // second test of this section sets its mandate on a fuzzed epoch, and a
+    // mandate already set on epoch 1 would make it exit with ManagerAlreadySet
+    // as soon as the draw equalled 1.
   }
 
   function test_FuzzTheCallPassesExactlyWhenTheOffsetIsInsideTheWindow(uint256 rawOffset) public {
-    // [0, 24] : douze offsets ouverts, treize fermes, et la frontiere au
-    // milieu. Les deux branches sont donc echantillonnees a peu pres
-    // egalement, et chaque tirage voisin de 11 ou de 12 eprouve reellement le
-    // `<` de Pool.sol:154.
+    // [0, 24]: twelve open offsets, thirteen closed, and the boundary in the
+    // middle. Both branches are thus sampled roughly
+    // equally, and every draw next to 11 or 12 really exercises the
+    // `<` of Pool.sol:154.
     uint256 offset = bound(rawOffset, 0, 2 * pool.PRIORITY_WINDOW());
     pool.setManager(FIRST_MANDATE, MANAGER);
     _warpTo(FIRST_MANDATE, offset);
@@ -311,7 +311,7 @@ contract SetFeeWindowFuzzTest is SetFeeTestBase {
       assertEq(
         uint256(pool.feeNum()),
         MANDATE_FEE_NUM,
-        "sous PRIORITY_WINDOW, l'appel doit passer et poser le tarif"
+        "under PRIORITY_WINDOW, the call must go through and set the fee"
       );
     } else {
       vm.expectRevert(Pool.OutsidePriorityWindow.selector);
@@ -321,11 +321,11 @@ contract SetFeeWindowFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzAnyOffsetBeyondTheWindowRevertsForTheWholeEpoch(uint256 rawOffset) public {
-    // Le balayage large, unilateral et assume comme tel : tout le reste de
-    // l'epoch, de la premiere seconde fermee a la derniere. Il ne dit rien de
-    // la frontiere — c'est le test precedent qui la tient — mais il ferme
-    // l'idee qu'une seconde fenetre pourrait se rouvrir ailleurs dans l'epoch,
-    // ce qu'un modulo mal ecrit produirait.
+    // The wide sweep, one-sided and owned as such: all the rest of
+    // the epoch, from the first closed second to the last. It says nothing about
+    // the boundary (the previous test holds it), but it closes off
+    // the idea that a second window could reopen elsewhere in the epoch,
+    // which a badly written modulo would produce.
     uint256 offset = bound(rawOffset, pool.PRIORITY_WINDOW(), pool.EPOCH_DURATION() - 1);
     pool.setManager(FIRST_MANDATE, MANAGER);
     _warpTo(FIRST_MANDATE, offset);
@@ -336,19 +336,19 @@ contract SetFeeWindowFuzzTest is SetFeeTestBase {
   }
 
   function test_FuzzTheWindowIsMeasuredFromTheEpochStartNotFromGenesis(uint256 rawEpoch) public {
-    // Corollaire de l'equivalence ci-dessus, et il n'est pas gratuit : le
-    // modulo de Pool.sol:154 ramene l'instant au debut de l'EPOCH courante, pas
-    // au GENESIS. Une garde ecrite sans modulo — `block.timestamp - GENESIS <
-    // PRIORITY_WINDOW` — n'ouvrirait la fenetre qu'une fois dans la vie du
-    // contrat, pendant les douze premieres secondes, et fermerait tous les
-    // mandats suivants. Ce test la ferait echouer a toute epoch non nulle.
+    // Corollary of the equivalence above, and it is not free: the
+    // modulo of Pool.sol:154 brings the instant back to the start of the current EPOCH, not
+    // to GENESIS. A guard written without the modulo (`block.timestamp - GENESIS <
+    // PRIORITY_WINDOW`) would open the window only once in the life of the
+    // contract, during the first twelve seconds, and would close every later
+    // mandate. This test would make it fail at any non-zero epoch.
     uint256 epoch = bound(rawEpoch, 1, 1000);
-    // AUDIT F6 : la voie d'amorcage de l'owner est desormais bornee a
-    // `currentEpoch() + 1`. On se transporte donc a l'epoch precedente
-    // AVANT de nommer, au lieu de nommer une epoch lointaine depuis
-    // l'epoch 0. Le sujet du test est la fenetre de priorite, pas la
-    // borne de nomination : le warp supplementaire ne change rien a ce
-    // qu'il eprouve.
+    // AUDIT F6: the owner's seeding path is now bounded to
+    // `currentEpoch() + 1`. We therefore move to the previous epoch
+    // BEFORE nominating, instead of nominating a distant epoch from
+    // epoch 0. The subject of the test is the priority window, not the
+    // nomination bound: the extra warp changes nothing about what
+    // it exercises.
     _warpTo(epoch - 1, 0);
     pool.setManager(epoch, MANAGER);
     _warpTo(epoch, pool.PRIORITY_WINDOW() - 1);
@@ -359,41 +359,41 @@ contract SetFeeWindowFuzzTest is SetFeeTestBase {
     assertEq(
       uint256(pool.feeNum()),
       MANDATE_FEE_NUM,
-      "la derniere seconde de la fenetre doit passer a n'importe quelle epoch"
+      "the last second of the window must pass at any epoch"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// V] Le mecanisme ne tient a aucune epoch particuliere
+// V] The mechanism depends on no particular epoch
 //
-// Tout le reste du fichier travaille sur l'epoch 1, la premiere attribuable.
-// Ce contrat verifie que ce n'est pas elle qui fait marcher la fonction : un
-// mandat quelconque s'impose pendant son epoch, et retombe seul au nominal a
-// la suivante, sans qu'aucune transaction ne soit envoyee entre les deux.
+// All the rest of the file works on epoch 1, the first assignable one.
+// This contract checks that it is not what makes the function work: an
+// arbitrary mandate holds during its epoch, and falls back to the nominal fee by itself at
+// the next one, with no transaction sent between the two.
 //
-// L'observable est feeInForce(), qui n'est PAS re-testee ici — elle l'est dans
-// test/Pool.feeInForce.{t.sol,test.ts}. Elle est utilisee pour ce qu'elle est :
-// la seule lecture qui dise ce que le protocole facture reellement.
+// The observable is feeInForce(), which is NOT re-tested here: it is tested in
+// test/Pool.feeInForce.{t.sol,test.ts}. It is used for what it is:
+// the only read that says what the protocol really charges.
 // ---------------------------------------------------------------------------
 
 contract SetFeeAnyEpochFuzzTest is SetFeeTestBase {
 
-  // Mille epochs, environ 166 jours a 4 h l'epoch : assez pour que l'epoch
-  // prenne beaucoup de valeurs distinctes, assez peu pour rester tres loin du
-  // plafond uint32 de lastSetFeeEpoch, qui est le sujet de
-  // test/Pool.feeInForce.t.sol VI et pas de celui-ci.
+  //   A thousand epochs, about 166 days at 4 h per epoch: enough for the epoch
+  // to take many distinct values, little enough to stay very far from the
+  // uint32 ceiling of lastSetFeeEpoch, which is the subject of
+  // test/Pool.feeInForce.t.sol VI and not of this one.
   uint256 internal constant MAX_FUZZED_EPOCH = 1000;
 
-  // Pose un mandat sur `epoch` pour MANAGER, s'y transporte, et y ecrit
-  // `feeNum`. La nomination a lieu AVANT le warp : setManager exige une epoch
-  // strictement future (Pool.sol:129), et setUp laisse l'horloge a l'epoch 0.
+  //   Sets a mandate on `epoch` for MANAGER, moves there, and writes
+  // `feeNum` there. The nomination happens BEFORE the warp: setManager requires an epoch
+  // strictly in the future (Pool.sol:129), and setUp leaves the clock at epoch 0.
   function _runMandate(uint256 epoch, uint256 feeNum) internal {
-    // AUDIT F6 : la voie d'amorcage de l'owner est bornee a
-    // `currentEpoch() + 1`. La nomination se fait donc depuis l'epoch
-    // precedente, et non plus depuis l'epoch 0 pour une epoch
-    // quelconque. `epoch >= FIRST_MANDATE == 1`, donc `epoch - 1` ne
-    // sous-deborde pas.
+    // AUDIT F6: the owner's seeding path is bounded to
+    // `currentEpoch() + 1`. The nomination is therefore made from the
+    // previous epoch, and no longer from epoch 0 for an
+    // arbitrary epoch. `epoch >= FIRST_MANDATE == 1`, so `epoch - 1` does
+    // not underflow.
     _warpTo(epoch - 1, 0);
     pool.setManager(epoch, MANAGER);
     _warpTo(epoch, 0);
@@ -401,10 +401,10 @@ contract SetFeeAnyEpochFuzzTest is SetFeeTestBase {
     pool.setFee(feeNum);
   }
 
-  // Le tirage commun aux deux tests : une epoch quelconque et un tarif de la
-  // bande DIFFERENT du nominal. Sans cette derniere condition, feeInForce()
-  // rendrait la meme valeur par les deux branches du ternaire et
-  // n'etablirait rien.
+  // The draw shared by both tests: an arbitrary epoch and a band fee
+  // DIFFERENT from the nominal. Without this last condition, feeInForce()
+  // would return the same value through both branches of the ternary and
+  // would establish nothing.
   function _boundMandate(uint256 rawEpoch, uint256 rawFeeNum)
     internal
     view
@@ -425,7 +425,7 @@ contract SetFeeAnyEpochFuzzTest is SetFeeTestBase {
     assertEq(
       pool.feeInForce(),
       feeNum,
-      "le tarif pose par le gestionnaire doit etre en vigueur pendant son epoch, quelle que soit cette epoch"
+      "the fee set by the manager must be in force during its epoch, whatever that epoch"
     );
   }
 
@@ -436,14 +436,14 @@ contract SetFeeAnyEpochFuzzTest is SetFeeTestBase {
     (uint256 epoch, uint256 feeNum) = _boundMandate(rawEpoch, rawFeeNum);
     _runMandate(epoch, feeNum);
 
-    // Une epoch plus loin, et rien d'autre : vm.warp est un cheatcode, pas une
-    // transaction. Personne ne paie la remise a zero.
+    // One epoch further, and nothing else: vm.warp is a cheatcode, not a
+    // transaction. Nobody pays for the reset to zero.
     _warpTo(epoch + 1, 0);
 
     assertEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "a l'epoch suivante, sans aucune transaction, le tarif du mandat expire doit avoir disparu"
+      "at the next epoch, with no transaction, the expired mandate's fee must be gone"
     );
   }
 
@@ -451,11 +451,11 @@ contract SetFeeAnyEpochFuzzTest is SetFeeTestBase {
     uint256 rawEpoch,
     uint256 rawFeeNum
   ) public {
-    // La contrepartie du test precedent, et ce qui empeche de le lire de
-    // travers : ce n'est pas le STOCKAGE qui est remis a zero, c'est la
-    // COMPARAISON de feeInForce() qui bascule. feeNum brut porte encore le
-    // tarif perime, et c'est exactement ce que swap lit aujourd'hui — voir la
-    // divergence signalee dans test/README.md.
+    // The counterpart of the previous test, and what prevents reading it
+    // the wrong way: it is not the STORAGE that is reset to zero, it is the
+    // feeInForce() COMPARISON that rolls over. The raw feeNum still carries the
+    // stale fee, and that is exactly what swap reads today: see the
+    // divergence flagged in test/README.md.
     (uint256 epoch, uint256 feeNum) = _boundMandate(rawEpoch, rawFeeNum);
     _runMandate(epoch, feeNum);
     _warpTo(epoch + 1, 0);
@@ -463,7 +463,7 @@ contract SetFeeAnyEpochFuzzTest is SetFeeTestBase {
     assertEq(
       uint256(pool.feeNum()),
       feeNum,
-      "le feeNum brut ne bouge pas au passage d'epoch : aucune ecriture ne l'y remet au nominal"
+      "the raw feeNum does not move at the epoch change: no write resets it to nominal"
     );
   }
 }

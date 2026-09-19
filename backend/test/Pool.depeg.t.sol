@@ -7,94 +7,94 @@ import {Pool} from "../contracts/Pool.sol";
 import {MockWrappedBTC} from "../contracts/MockWrappedBTC.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-// Ce que les bandes valent face a une decote reelle d'un des trois wrappers.
+// What the bands are worth against a real discount on one of the three wrappers.
 //
-// LE MODELE, qui justifie tout le fichier
-// ---------------------------------------
-// Les trois jetons du pool (0 = WBTC, 1 = cbBTC, 2 = LBTC) visent tous la
-// parite avec le BTC, et le pool les traite a cibles egales, un tiers chacun.
-// Si l'un d'eux decote de `d` sur le marche exterieur (un doute sur le
-// custodian, un depeg de LBTC...), le pool cote encore l'ancienne parite : il
-// est donc arbitrable. L'arbitragiste y deverse le jeton decote et en retire
-// les deux autres, jusqu'a ce que le prix marginal du pool rejoigne celui du
-// marche. Sur une courbe a produit constant, le prix marginal de la paire
-// (i, j) vaut r_i / r_j : l'equilibre est atteint quand
+// THE MODEL, which justifies the whole file
+// -----------------------------------------
+// The pool's three tokens (0 = WBTC, 1 = cbBTC, 2 = LBTC) all aim at parity
+// with BTC, and the pool treats them at equal targets, one third each.
+// If one of them trades at a discount `d` on the outside market (a doubt
+// about the custodian, an LBTC depeg...), the pool still quotes the old
+// parity: it is therefore arbitrageable. The arbitrageur dumps the
+// discounted token into it and withdraws the other two, until the pool's
+// marginal price meets the market's. On a constant-product curve, the
+// marginal price of the pair (i, j) is r_i / r_j: equilibrium is reached when
 //
-//     r_decote / r_autre = 1 / (1 - d)
+//     r_discounted / r_other = 1 / (1 - d)
 //
-// c'est-a-dire quand les trois reserves sont dans le rapport
+// that is, when the three reserves stand in the ratio
 //
-//     r_decote : r_autre : r_autre  =  1/(1-d) : 1 : 1
+//     r_discounted : r_other : r_other  =  1/(1-d) : 1 : 1
 //
-// Le pool arbitre n'est donc PAS un etat arbitraire qu'on tirerait au hasard :
-// c'est une fonction de la seule decote. Chaque test de ce fichier construit
-// exactement cet etat pour une decote donnee, puis regarde si le pool y reste
-// echangeable. `_arbitragedReserves` est la traduction litterale de la formule
-// ci-dessus, avec `1/(1-d) = 10000 / (10000 - depegBps)`.
+// The arbitraged pool is therefore NOT an arbitrary state drawn at random:
+// it is a function of the discount alone. Each test in this file builds
+// exactly this state for a given discount, then checks whether the pool
+// stays tradable in it. `_arbitragedReserves` is the literal translation
+// of the formula above, with `1/(1-d) = 10000 / (10000 - depegBps)`.
 //
-// Ce que le modele donne, en clair (chiffres verifies par les tests) :
+// What the model gives, in plain terms (figures verified by the tests):
 //
-//     decote        jambe decotee   les deux autres
+//     discount      discounted leg  the other two
 //     -------------------------------------------------
 //     0 bps            33.33 %         33.33 %
 //     1000 bps         35.71 %         32.14 %
 //     5000 bps         50.00 %         25.00 %
-//     5566 bps         52.9998 %       23.5001 %  <- derniere decote en bande
-//     5567 bps         53.0054 %       23.4972 %  <- premiere hors bande
+//     5566 bps         52.9998 %       23.5001 %  <- last in-band discount
+//     5567 bps         53.0054 %       23.4972 %  <- first out-of-band
 //     8000 bps         71.43 %         14.29 %
 //
-// C'est TOUJOURS le plafond de la jambe decotee qui mord en premier : le
-// plancher des deux autres ne serait atteint qu'a 1/(x+2) = 13 %, soit
-// x = 5.6923, soit une decote de 8243 bps (82.4 %), tres au-dela du point ou
-// le plafond a deja ferme le pool. Le domaine hors bande teste ici s'arrete
-// donc a 8000 bps, ou l'on est encore dans le regime "c'est le plafond qui
-// mord".
+// It is ALWAYS the discounted leg's ceiling that bites first: the floor
+// of the other two would only be reached at 1/(x+2) = 13 %, i.e.
+// x = 5.6923, i.e. a discount of 8243 bps (82.4 %), far beyond the point
+// where the ceiling has already closed the pool. The out-of-band domain
+// tested here therefore stops at 8000 bps, where we are still in the
+// "the ceiling bites" regime.
 //
-// COMMENT ON OBSERVE "LE POOL EST EN BANDE"
-// -----------------------------------------
-// La boucle de bandes de Pool.sol (lignes 151-154) ne s'applique qu'a l'etat
-// d'ARRIVEE d'un `swap` : il n'existe aucune lecture directe, aucun getter,
-// aucun modificateur qui dise "ce pool est en bande". L'observable est donc
-// l'acceptation d'un echange de SONDE : un swap petit devant les reserves
-// (PROBE_AMOUNT, 0.01 % d'une reserve), assez grand pour que `amountOut > 0`,
-// assez petit pour ne pas deplacer les ratios de facon significative. Un pool
-// en bande l'accepte ; un pool hors bande le refuse.
+// HOW WE OBSERVE "THE POOL IS IN BAND"
+// ------------------------------------
+// The band loop of Pool.sol (lines 151-154) only applies to the ARRIVAL
+// state of a `swap`: there is no direct read, no getter, no modifier
+// saying "this pool is in band". The observable is therefore the
+// acceptance of a PROBE swap: one small relative to the reserves
+// (PROBE_AMOUNT, 0.01 % of a reserve), big enough for `amountOut > 0`,
+// small enough not to move the ratios significantly. An in-band pool
+// accepts it; an out-of-band pool rejects it.
 //
-// La sonde nominale va d'une jambe SAINE vers l'autre jambe saine. Ce choix
-// est delibere : la jambe decotee n'y est ni l'entree ni la sortie, donc sa
-// valeur absolue ne bouge pas, et son ratio ne bouge que par la variation de
-// la somme (les frais, ~0.5 % de la sonde, soit 5e-7 de la somme). La sonde
-// ne peut donc pas, a elle seule, faire basculer le verdict qu'elle mesure.
+// The nominal probe goes from a HEALTHY leg to the other healthy leg. This
+// choice is deliberate: the discounted leg is neither input nor output, so
+// its absolute value does not move, and its ratio only moves through the
+// change in the sum (the fees, ~0.5 % of the probe, i.e. 5e-7 of the sum).
+// The probe therefore cannot, by itself, flip the verdict it measures.
 //
-// L'INTERVALLE ]5500, 5600[ EST LAISSE DE COTE VOLONTAIREMENT
-// ------------------------------------------------------------
-// Tout pres de la frontiere, la sonde elle-meme peut faire basculer le ratio
-// dans un sens ou dans l'autre : un fuzz qui traverserait la frontiere y
-// deviendrait ambigu. Le trou est couvert par
-// test_BandFrontierSitsExactlyBetween5566And5567Bps, qui epingle les deux
-// valeurs entieres qui l'encadrent.
+// THE INTERVAL ]5500, 5600[ IS DELIBERATELY LEFT OUT
+// --------------------------------------------------
+// Very close to the boundary, the probe itself can tip the ratio one way
+// or the other: a fuzz that crossed the boundary would become ambiguous
+// there. The gap is covered by
+// test_BandFrontierSitsExactlyBetween5566And5567Bps, which pins the two
+// integer values that bracket it.
 contract PoolDepegBandsTest is Test, PoolTestBase {
 
-  // Reserve de base des jambes SAINES, avant decote : 1000 BTC par jambe.
-  // Assez grosse pour que les ratios soient nets (un satoshi vaut 1e-11 de la
-  // reserve, donc la troncature entiere ne joue aucun role dans les verdicts
-  // de bande de ce fichier), assez petite pour que le pire cas teste,
-  // 5 * BASE_RESERVE = 5e11 a 8000 bps, tienne tres largement dans un uint72
-  // (max ~4.72e21). `_forgeArbitragedState` le verifie a chaque appel.
+  // Base reserve of the HEALTHY legs, before the discount: 1000 BTC per leg.
+  // Big enough for the ratios to be clear (one satoshi is 1e-11 of the
+  // reserve, so integer truncation plays no role in the band verdicts of
+  // this file), small enough that the worst case tested,
+  // 5 * BASE_RESERVE = 5e11 at 8000 bps, fits comfortably in a uint72
+  // (max ~4.72e21). `_forgeArbitragedState` checks it on every call.
   uint256 constant BASE_RESERVE = 1000e8;
 
-  // Sonde : 0.01 % d'une reserve saine, soit 0.1 BTC. Sortie attendue ~0.0995
-  // BTC, donc jamais ZeroOutput ; et 1e-4 de la reserve d'en face, donc sans
-  // effet mesurable sur les ratios.
+  // Probe: 0.01 % of a healthy reserve, i.e. 0.1 BTC. Expected output ~0.0995
+  // BTC, so never ZeroOutput; and 1e-4 of the opposite reserve, so with no
+  // measurable effect on the ratios.
   uint256 constant PROBE_AMOUNT = BASE_RESERVE / 10000;
 
-  // Bornes des domaines fuzzes, en points de base de decote.
-  uint256 constant NOMINAL_MAX_DEPEG_BPS = 1000;    // regime nominal : 10 %
-  uint256 constant IN_BAND_MAX_DEPEG_BPS = 5500;    // sous la frontiere
-  uint256 constant OUT_OF_BAND_MIN_DEPEG_BPS = 5600; // au-dessus de la frontiere
-  uint256 constant OUT_OF_BAND_MAX_DEPEG_BPS = 8000; // avant que le plancher n'entre en jeu
+  // Bounds of the fuzzed domains, in basis points of discount.
+  uint256 constant NOMINAL_MAX_DEPEG_BPS = 1000;    // nominal regime: 10 %
+  uint256 constant IN_BAND_MAX_DEPEG_BPS = 5500;    // below the boundary
+  uint256 constant OUT_OF_BAND_MIN_DEPEG_BPS = 5600; // above the boundary
+  uint256 constant OUT_OF_BAND_MAX_DEPEG_BPS = 8000; // before the floor comes into play
 
-  // La frontiere exacte, epinglee par test_BandFrontierSitsExactlyBetween5566And5567Bps.
+  // The exact boundary, pinned by test_BandFrontierSitsExactlyBetween5566And5567Bps.
   uint256 constant LAST_IN_BAND_DEPEG_BPS = 5566;
   uint256 constant FIRST_OUT_OF_BAND_DEPEG_BPS = 5567;
 
@@ -106,19 +106,19 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   // -------------------------------------------------------------------
-  // Appareillage : forger l'etat arbitre
+  // Fixture: forge the arbitraged state
   // -------------------------------------------------------------------
 
-  // Slot de `reserves` dans le stockage de Pool. Le packing d'un uint72[3]
-  // loge les trois valeurs dans un seul slot : poids faibles = reserves[0],
-  // puis reserves[1] decale de 72 bits, puis reserves[2] de 144. Le slot est
-  // resolu a l'execution en amorcant le pool a montants egaux puis en
-  // balayant les slots candidats, de sorte qu'un changement de disposition
-  // (OZ, contrats parents) se manifeste par un echec propre de la sonde
-  // plutot que par une ecriture silencieusement fausse. Duplique depuis
-  // test/Pool.invariant.t.sol et test/Pool.forgedState.t.sol : la convention
-  // du projet est de dupliquer ce petit helper plutot que de forcer un import
-  // croise entre suites independantes (voir test/README.md).
+  // Slot of `reserves` in the Pool storage. The packing of a uint72[3]
+  // puts the three values in a single slot: low-order bits = reserves[0],
+  // then reserves[1] shifted by 72 bits, then reserves[2] by 144. The slot is
+  // resolved at runtime by seeding the pool with equal amounts then
+  // scanning the candidate slots, so that a layout change
+  // (OZ, parent contracts) shows up as a clean probe failure
+  // rather than a silently wrong write. Duplicated from
+  // test/Pool.invariant.t.sol and test/Pool.forgedState.t.sol: the project
+  // convention is to duplicate this small helper rather than force a
+  // cross import between independent suites (see test/README.md).
   function _findReservesSlot() internal returns (bytes32) {
     pool.addLiquidity(0, BASE_RESERVE, 0);
 
@@ -144,7 +144,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
     return lbtc;
   }
 
-  // Traduction litterale du modele : 1/(1-d) : 1 : 1, avec d en points de base.
+  // Literal translation of the model: 1/(1-d) : 1 : 1, with d in basis points.
   function _arbitragedReserves(uint256 legIndex, uint256 depegBps) internal pure returns (uint256[3] memory reserves) {
     reserves[0] = BASE_RESERVE;
     reserves[1] = BASE_RESERVE;
@@ -152,13 +152,13 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
     reserves[legIndex] = BASE_RESERVE * 10000 / (10000 - depegBps);
   }
 
-  // Ecrit l'etat arbitre dans le slot de `reserves`, puis remet les soldes
-  // ERC-20 du pool a niveau. Sans cette seconde moitie, le transfert de sortie
-  // du swap echouerait faute de jetons, pour une raison SANS RAPPORT avec les
-  // bandes : le test prouverait alors autre chose que ce qu'il annonce.
-  // Le complement est transfere depuis address(this) et non minte : les mocks
-  // sont ERC20Capped a 21_000_000e8 et PoolTestBase a deja frappe la totalite
-  // du cap vers le contrat de test, donc tout `mint` supplementaire reverterait.
+  // Write the arbitraged state into the `reserves` slot, then top the pool's
+  // ERC-20 balances back up. Without this second half, the swap's output
+  // transfer would fail for lack of tokens, for a reason UNRELATED to the
+  // bands: the test would then prove something other than what it claims.
+  // The complement is transferred from address(this) and not minted: the
+  // mocks are ERC20Capped at 21_000_000e8 and PoolTestBase already minted
+  // the whole cap to the test contract, so any extra `mint` would revert.
   function _forgeArbitragedState(uint256 legIndex, uint256 depegBps) internal returns (uint256[3] memory reserves) {
     reserves = _arbitragedReserves(legIndex, depegBps);
 
@@ -166,7 +166,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
       assertLe(
         reserves[i],
         type(uint72).max,
-        "fixture cassee : la reserve arbitree deborde uint72, le packing du slot serait faux"
+        "broken fixture: the arbitrated reserve overflows uint72, the slot packing would be wrong"
       );
     }
 
@@ -174,7 +174,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
     vm.store(address(pool), reservesSlot, bytes32(packed));
 
     for (uint256 i; i < 3; i++) {
-      assertEq(pool.reserves(i), reserves[i], "vm.store n'a pas ecrit la reserve attendue");
+      assertEq(pool.reserves(i), reserves[i], "vm.store did not write the expected reserve");
 
       MockWrappedBTC token = _token(i);
       uint256 held = token.balanceOf(address(pool));
@@ -184,24 +184,24 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
       assertGe(
         token.balanceOf(address(pool)),
         reserves[i],
-        "solde ERC-20 du pool sous sa reserve : le swap echouerait au transfert, pas sur les bandes"
+        "pool ERC-20 balance below its reserve: the swap would fail at the transfer, not on the bands"
       );
     }
   }
 
-  // Les deux jambes restees a la parite : la sonde neutre va de l'une a l'autre.
+  // The two legs left at parity: the neutral probe goes from one to the other.
   function _healthyPair(uint256 legIndex) internal pure returns (uint256 indexIn, uint256 indexOut) {
     indexIn = (legIndex + 1) % 3;
     indexOut = (legIndex + 2) % 3;
   }
 
-  // La formule du contrat (Pool.sol:359-360), rejouee pour servir d'oracle a
-  // la sonde acceptee. Le ceilDiv suit la regle E7 de build-auction.md : la
-  // division ronde en faveur du pool. La forme reduite `amount *
-  // (FEE_DEN - feeNum) / FEE_DEN` (FLOOR) sous-estime d'au plus une unite
-  // quand `amount * feeNum % FEE_DEN != 0` ; sur les valeurs divisibles de
-  // cette sonde, les deux formes coincident, mais la forme ceilDiv reste la
-  // formulation qui matche exactement le swap apres Minimax 2.
+  // The contract formula (Pool.sol:359-360), replayed to serve as an oracle for
+  // the accepted probe. The ceilDiv follows rule E7 of build-auction.md: the
+  // division rounds in the pool's favour. The reduced form `amount *
+  // (FEE_DEN - feeNum) / FEE_DEN` (FLOOR) underestimates by at most one unit
+  // when `amount * feeNum % FEE_DEN != 0`; on the divisible values of
+  // this probe, the two forms coincide, but the ceilDiv form remains the
+  // formulation that matches the swap exactly after Minimax 2.
   function _expectedAmountOut(uint256 indexIn, uint256 amount, uint256 indexOut) internal view returns (uint256) {
     uint256 effective = pool.effectiveFeeNum(indexIn, indexOut);
     uint256 amountAfterFee = amount - Math.ceilDiv(amount * effective, pool.FEE_DEN());
@@ -209,12 +209,12 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   // -------------------------------------------------------------------
-  // Appareillage : diagnostics
+  // Fixture: diagnostics
   // -------------------------------------------------------------------
 
-  // Quatre decimales, et pas deux : a la frontiere, 52.9998 % et 53.0054 %
-  // s'arrondiraient l'un comme l'autre a "53.00 %" et le diagnostic ne dirait
-  // plus de quel cote de la bande le pool se trouve.
+  // Four decimals, not two: at the boundary, 52.9998 % and 53.0054 %
+  // would both round to "53.00 %" and the diagnostic would no longer say
+  // which side of the band the pool is on.
   function _formatRatio(uint256 reserve, uint256 sum) internal pure returns (string memory) {
     uint256 tenThousandths = reserve * 1000000 / sum;
     uint256 whole = tenThousandths / 10000;
@@ -236,7 +236,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   function _context(uint256[3] memory reserves, uint256 legIndex, uint256 depegBps) internal pure returns (string memory) {
     uint256 sum = reserves[0] + reserves[1] + reserves[2];
     return string.concat(
-      "decote=", vm.toString(depegBps), " bps sur la jambe ", vm.toString(legIndex),
+      "decote=", vm.toString(depegBps), " bps on the leg ", vm.toString(legIndex),
       " | ratios ", _formatRatio(reserves[0], sum),
       " / ", _formatRatio(reserves[1], sum),
       " / ", _formatRatio(reserves[2], sum),
@@ -245,7 +245,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   function _describeRevert(bytes memory reason) internal pure returns (string memory) {
-    if (reason.length < 4) return "revert sans selecteur";
+    if (reason.length < 4) return "revert without selector";
     bytes4 selector;
     assembly {
       selector := mload(add(reason, 32))
@@ -262,7 +262,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   // -------------------------------------------------------------------
-  // Appareillage : les deux verdicts
+  // Fixture: the two verdicts
   // -------------------------------------------------------------------
 
   function _assertProbeAccepted(
@@ -274,22 +274,22 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   ) internal {
     string memory ctx = _context(reserves, legIndex, depegBps);
     uint256 expected = _expectedAmountOut(indexIn, PROBE_AMOUNT, indexOut);
-    assertGt(expected, 0, string.concat("fixture cassee : la sonde ne peut rien sortir, ", ctx));
+    assertGt(expected, 0, string.concat("broken fixture: the probe can output nothing, ", ctx));
 
     try pool.swap(indexIn, PROBE_AMOUNT, indexOut, 0) returns (uint256 amountOut) {
       assertEq(
         amountOut,
         expected,
         string.concat(
-          "sonde acceptee mais amountOut different de la formule du contrat ; ", ctx
+          "probe accepted but amountOut differs from the contract formula; ", ctx
         )
       );
     } catch (bytes memory reason) {
       fail(
         string.concat(
           "sonde de ", vm.toString(PROBE_AMOUNT), " satoshis (jambe ", vm.toString(indexIn),
-          " -> jambe ", vm.toString(indexOut), ") REFUSEE avec ", _describeRevert(reason),
-          " alors que les trois ratios sont dans la bande ; ", ctx
+          " -> jambe ", vm.toString(indexOut), ") REFUSED with ", _describeRevert(reason),
+          " although the three ratios are within the band; ", ctx
         )
       );
     }
@@ -309,16 +309,16 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
         string.concat(
           "sonde (jambe ", vm.toString(indexIn), " -> jambe ", vm.toString(indexOut),
           ") ACCEPTEE, amountOut=", vm.toString(amountOut),
-          ", alors que la jambe decotee est au-dessus du plafond ; ", ctx
+          ", although the discounted leg is above the ceiling; ", ctx
         )
       );
       return;
     } catch (bytes memory reason) {
-      // On exige le selecteur exact ET son argument d'index : c'est ce qui
-      // exclut ZeroOutput, InsufficientReserve, ReserveOverflow et un panic
-      // arithmetique. Un simple "ca a reverte" laisserait passer un refus
-      // pour une raison etrangere aux bandes, et le test prouverait autre
-      // chose que ce qu'il annonce.
+      // We require the exact selector AND its indexed argument: this is what
+      // excludes ZeroOutput, InsufficientReserve, ReserveOverflow and an
+      // arithmetic panic. A mere "it reverted" would let through a rejection
+      // for a reason foreign to the bands, and the test would prove something
+      // other than what it claims.
       bytes4 selector;
       if (reason.length >= 4) {
         assembly {
@@ -330,13 +330,13 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
         bytes32(Pool.CeilingTouched.selector),
         string.concat(
           "refus obtenu via ", _describeRevert(reason),
-          " ; attendu CeilingTouched(uint256), la seule garde de bande qui puisse mordre ici ; ", ctx
+          " ; expected CeilingTouched(uint256), the only band guard that can bite here; ", ctx
         )
       );
       assertEq(
         reason.length,
         36,
-        string.concat("CeilingTouched doit porter son argument d'index sur 32 octets ; ", ctx)
+        string.concat("CeilingTouched must carry its indexed argument on 32 bytes; ", ctx)
       );
       uint256 tokenIndex;
       assembly {
@@ -346,7 +346,7 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
         tokenIndex,
         legIndex,
         string.concat(
-          "CeilingTouched pointe la mauvaise jambe : c'est la jambe decotee qui creve son plafond, ",
+          "CeilingTouched points at the wrong leg: it is the discounted leg that breaks its ceiling, ",
           "les deux autres sont a ", _formatRatio(reserves[(legIndex + 1) % 3], reserves[0] + reserves[1] + reserves[2]),
           " chacune, loin sous 53% ; ", ctx
         )
@@ -355,16 +355,16 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   // -------------------------------------------------------------------
-  // 1. Regime nominal : arbitrage ordinaire, jusqu'a 10 % de decote
+  // 1. Nominal regime: ordinary arbitrage, up to a 10 % discount
   // -------------------------------------------------------------------
 
-  // Le regime de tous les jours. Une decote de 10 % sur un wrapper de BTC est
-  // deja un evenement de marche considerable, du genre a faire la une : ce
-  // n'est en rien un cas limite. Et pourtant le pool arbitre s'y installe a
-  // 35.71 / 32.14 / 32.14, soit dix-sept points de marge sous le plafond de
-  // 53. Autrement dit, les bandes ne genent jamais l'arbitrage nominal : sur
-  // toute cette plage, le pool reste ouvert et l'arbitragiste peut faire son
-  // travail de remise a niveau.
+  // The everyday regime. A 10 % discount on a BTC wrapper is already a
+  // considerable market event, the kind that makes headlines: it is by no
+  // means an edge case. And yet the arbitraged pool settles there at
+  // 35.71 / 32.14 / 32.14, i.e. seventeen points of margin under the
+  // ceiling of 53. In other words, the bands never hinder nominal
+  // arbitrage: over this whole range, the pool stays open and the
+  // arbitrageur can do their rebalancing work.
   function test_FuzzNormalArbitrageKeepsPoolSwappable(uint256 _depegBps, uint256 _leg) public {
     uint256 depegBps = bound(_depegBps, 0, NOMINAL_MAX_DEPEG_BPS);
     uint256 legIndex = bound(_leg, 0, 2);
@@ -376,14 +376,14 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   // -------------------------------------------------------------------
-  // 2. Decote reelle, sous la frontiere : le pool reste ouvert
+  // 2. Real discount, below the boundary: the pool stays open
   // -------------------------------------------------------------------
 
-  // Meme propriete que ci-dessus, poussee jusqu'a 55 % de decote, c'est-a-dire
-  // jusqu'a un wrapper qui aurait perdu plus de la moitie de sa valeur. Le
-  // pool y est deforme (52.63 / 23.68 / 23.68 a 5500 bps) mais toujours
-  // echangeable : les bandes tolerent la quasi-totalite du domaine de decote
-  // qu'un marche peut produire sans que le wrapper soit purement et
+  // Same property as above, pushed to a 55 % discount, i.e. to a wrapper
+  // that lost more than half its value. The pool is distorted there
+  // (52.63 / 23.68 / 23.68 at 5500 bps) but still tradable: the bands
+  // tolerate almost the whole discount domain a market can produce
+  // short of the wrapper being purely and simply dead.
   // simplement mort.
   function test_FuzzRealDepegBelowFrontierKeepsPoolSwappable(uint256 _depegBps, uint256 _leg) public {
     uint256 depegBps = bound(_depegBps, 0, IN_BAND_MAX_DEPEG_BPS);
@@ -396,19 +396,19 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
   }
 
   // -------------------------------------------------------------------
-  // 3. Decote reelle, au-dela de la frontiere : le pool se ferme
+  // 3. Real discount, beyond the boundary: the pool closes
   // -------------------------------------------------------------------
 
-  // Au-dela de la frontiere, la jambe decotee depasse 53 % de la somme et la
-  // boucle de Pool.sol (151-154) refuse tout etat d'arrivee. Le refus doit
-  // venir des bandes et de rien d'autre : `_assertProbeRejectedByCeiling`
-  // exige CeilingTouched(legIndex), selecteur et argument, ce qui exclut
-  // ZeroOutput, InsufficientReserve, ReserveOverflow et un panic.
+  // Beyond the boundary, the discounted leg exceeds 53 % of the sum and the
+  // Pool.sol loop (151-154) rejects any arrival state. The rejection must
+  // come from the bands and nothing else: `_assertProbeRejectedByCeiling`
+  // requires CeilingTouched(legIndex), selector and argument, which excludes
+  // ZeroOutput, InsufficientReserve, ReserveOverflow and a panic.
   //
-  // La boucle balaie les indices 0, 1, 2 dans l'ordre : les deux jambes saines
-  // sont entre 14.29 % et 23.40 % sur tout ce domaine, donc a l'interieur de
-  // leur bande, et c'est bien l'indice de la jambe decotee qui interrompt
-  // l'appel.
+  // The loop sweeps indices 0, 1, 2 in order: the two healthy legs are
+  // between 14.29 % and 23.40 % over this whole domain, hence inside
+  // their band, and it is indeed the discounted leg's index that
+  // interrupts the call.
   function test_FuzzDepegBeyondFrontierRejectsProbeWithCeilingError(uint256 _depegBps, uint256 _leg) public {
     uint256 depegBps = bound(_depegBps, OUT_OF_BAND_MIN_DEPEG_BPS, OUT_OF_BAND_MAX_DEPEG_BPS);
     uint256 legIndex = bound(_leg, 0, 2);
@@ -419,54 +419,54 @@ contract PoolDepegBandsTest is Test, PoolTestBase {
     _assertProbeRejectedByCeiling(reserves, legIndex, depegBps, indexIn, indexOut);
   }
 
-  // Le piege, rendu executable. Un pool hors bande refuse TOUT swap, y compris
-  // celui qui le reparerait. Ici la sonde va d'une jambe saine VERS la jambe
-  // decotee : c'est exactement le sens de l'arbitrage correcteur, celui qui
-  // fait redescendre la jambe decotee sous son plafond. Il est refuse comme
-  // les autres, parce que la garde ne juge que l'etat d'arrivee et ne
-  // s'interesse pas au fait que cet etat soit MEILLEUR que le precedent : a
-  // 53.01 %, une sonde de 0.01 % ne ramene pas la jambe sous 53 %, donc l'etat
-  // d'arrivee est encore hors bande, donc l'appel reverte. Le pool est ferme,
-  // et sa seule porte de sortie est un depot ou un retrait de liquidite, qui
-  // eux ne portent pas la boucle de bandes (voir
+  // The trap, made executable. An out-of-band pool rejects EVERY swap,
+  // including the one that would repair it. Here the probe goes from a
+  // healthy leg TO the discounted leg: exactly the direction of the
+  // corrective arbitrage, the one that brings the discounted leg back under
+  // its ceiling. It is rejected like the others, because the guard only
+  // judges the arrival state and does not care whether that state is BETTER
+  // than the previous one: at 53.01 %, a 0.01 % probe does not bring the
+  // leg back under 53 %, so the arrival state is still out of band, so the
+  // call reverts. The pool is closed, and its only way out is a liquidity
+  // deposit or withdrawal, which do not carry the band loop (see
   // test/Pool.forgedState.t.sol:test_AddAndRemoveLiquidityStayUnguardedWhilePoolIsForgedOutOfBand)
-  // mais qui, etant proportionnels, ne corrigent pas non plus le ratio.
+  // but which, being proportional, do not fix the ratio either.
   function test_FuzzDepegBeyondFrontierRejectsEvenTheRepairingSwap(uint256 _depegBps, uint256 _leg) public {
     uint256 depegBps = bound(_depegBps, OUT_OF_BAND_MIN_DEPEG_BPS, OUT_OF_BAND_MAX_DEPEG_BPS);
     uint256 legIndex = bound(_leg, 0, 2);
 
     uint256[3] memory reserves = _forgeArbitragedState(legIndex, depegBps);
-    uint256 indexIn = (legIndex + 1) % 3; // jambe saine en entree
-    uint256 indexOut = legIndex;          // on retire de la jambe decotee : le sens correcteur
+    uint256 indexIn = (legIndex + 1) % 3; // healthy leg as input
+    uint256 indexOut = legIndex;          // withdraw from the discounted leg: the corrective direction
 
     _assertProbeRejectedByCeiling(reserves, legIndex, depegBps, indexIn, indexOut);
   }
 
   // -------------------------------------------------------------------
-  // 4. La frontiere exacte
+  // 4. The exact boundary
   // -------------------------------------------------------------------
 
-  // Le seul test non fuzze du fichier, et son role est d'etre fragile.
+  // The only non-fuzzed test in the file, and its role is to be fragile.
   //
-  // La frontiere se resout a la main : la jambe decotee vaut x = 1/(1-d) quand
-  // les deux autres valent 1, donc son ratio vaut x / (x + 2). L'egaler au
-  // plafond donne 0.47 x = 1.06, soit x = 106/47 = 2.25532, soit
-  // 10000 - depegBps = 10000 * 47 / 106 = 4433.96, soit depegBps = 5566.04.
-  // La derniere decote ENTIERE en bande est donc 5566 (ratio 52.9998 %, la
-  // stricte inegalite de Pool.sol:152 tient encore) et la premiere hors bande
-  // est 5567 (ratio 53.0054 %).
+  // The boundary is solved by hand: the discounted leg is worth x = 1/(1-d) when
+  // the other two are worth 1, so its ratio is x / (x + 2). Setting it equal to
+  // the ceiling gives 0.47 x = 1.06, i.e. x = 106/47 = 2.25532, i.e.
+  // 10000 - depegBps = 10000 * 47 / 106 = 4433.96, i.e. depegBps = 5566.04.
+  // The last INTEGER discount in band is therefore 5566 (ratio 52.9998 %, the
+  // strict inequality of Pool.sol:152 still holds) and the first out of band
+  // is 5567 (ratio 53.0054 %).
   //
-  // Ce nombre est une fonction des bandes, des frais et du modele d'arbitrage
-  // lui-meme : si l'un des trois change, ce test doit tomber, et c'est
-  // precisement pour cela qu'il existe. Les trois assertions de fixture qui
-  // ouvrent le test nomment ce qui a bouge, pour que l'echec dise quoi
-  // recalculer plutot que de laisser un nombre magique orphelin.
+  // This number is a function of the bands, the fees and the arbitrage model
+  // itself: if any of the three changes, this test must fail, and that is
+  // precisely why it exists. The three fixture assertions that open the
+  // test name what moved, so that the failure says what to recompute
+  // rather than leaving an orphaned magic number.
   function test_BandFrontierSitsExactlyBetween5566And5567Bps() public {
-    assertEq(pool.ceiling(), 53, "la frontiere 5566/5567 est calculee pour ceiling = 53 ; recalculer");
-    assertEq(pool.floor(), 13, "la frontiere suppose que c'est le plafond qui mord en premier, pas le plancher ; recalculer");
+    assertEq(pool.ceiling(), 53, "the 5566/5567 boundary is computed for ceiling = 53; recompute");
+    assertEq(pool.floor(), 13, "the boundary assumes the ceiling bites first, not the floor; recompute");
     assertEq(pool.feeNum(), 5, "la sonde suppose feeNum = 5 ; recalculer sa taille et l'amountOut attendu");
 
-    uint256 legIndex = 1; // cbBTC ; le fuzz ci-dessus a deja montre que la jambe ne change rien
+    uint256 legIndex = 1; // cbBTC; the fuzz above already showed the leg changes nothing
 
     uint256[3] memory inBand = _forgeArbitragedState(legIndex, LAST_IN_BAND_DEPEG_BPS);
     (uint256 indexIn, uint256 indexOut) = _healthyPair(legIndex);

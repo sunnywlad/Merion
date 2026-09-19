@@ -6,53 +6,53 @@ import {PoolTestBase} from "./PoolTestBase.sol";
 import {Pool} from "../contracts/Pool.sol";
 import {MockWrappedBTC} from "../contracts/MockWrappedBTC.sol";
 
-// Couche Solidity de l'etape I.2 : les bornes croisees-multipliees et
-// l'invariant de conservation des frais.
+// Solidity layer of step I.2: the cross-multiplied bounds and the fee
+// conservation invariant.
 //
-// Ce fichier se divise en quatre sections, dans l'ordre ou elles ont ete
-// ajoutees au fur et a mesure que la migration I.2 a progresse :
+// This file is split into four sections, in the order they were added
+// as migration I.2 progressed:
 //
-//   I]   Bornes croisees-multipliees (test 5.2.4 + 10d)
-//   II]  Deploiement avec FEE_DEN non divisible (test 10e)
-//   III] Invariant I1 — les soldes ERC-20 du pool couvrent toujours les
-//         reserves plus les deux registres de frais (build-auction.md 7.2
-//         I1, etape 8)
-//   IV]  Migrations FEE_DEN — la derive du floor porte son unite (10e
-//         partie 2)
+//   I]   Cross-multiplied bounds (test 5.2.4 + 10d)
+//   II]  Deployment with a non-divisible FEE_DEN (test 10e)
+//   III] Invariant I1: the pool's ERC-20 balances always cover the
+//         reserves plus the two fee registries (build-auction.md 7.2
+//         I1, step 8)
+//   IV]  FEE_DEN migrations: the floor drift carries its unit (10e
+//         part 2)
 //
-// Le contexte de chaque section est dans son entete.
+// The context of each section is in its header.
 
 abstract contract FeeSplitTestBase is Test, PoolTestBase {
 
-  // Le gestionnaire des mandats de ce fichier. Une adresse posee,
-  // distincte d'address(this) (le contrat de test est l'owner du pool,
-  // et confondre les deux ferait passer la garde d'acces de setFee
-  // pour la mauvaise raison — voir Pool.setFee.t.sol pour la
-  // justification complete).
+  // The manager of this file's mandates. A fixed address, distinct
+  // from address(this) (the test contract is the pool owner, and
+  // conflating the two would make the setFee access-control guard pass
+  // for the wrong reason; see Pool.setFee.t.sol for the full
+  // justification).
   address internal constant MANAGER = address(uint160(0xA11CE));
 
   function _warpTo(uint256 epoch, uint256 offset) internal {
     vm.warp(pool.GENESIS() + epoch * pool.EPOCH_DURATION() + offset);
   }
 
-  // Seed a 1e10 sur chaque jambe. C'est la valeur de toutes les autres
-  // suites TypeScript (SEED_AMOUNT = 100e8 = 1e10), et la condition
-  // minimale pour que les swaps ci-dessous restent dans les bandes.
+  // Seed at 1e10 on each leg. This is the value of all the other
+  // TypeScript suites (SEED_AMOUNT = 100e8 = 1e10), and the minimal
+  // condition for the swaps below to stay within the bands.
   function _seedBalancedPool() internal {
     pool.addLiquidity(0, 1e10, 0);
   }
 
-  // _seedSkewedPool desequilibre la pool par un swap prealable qui reste
-  // dans les bandes. Le swap va de token0 vers token2, ce qui rend
-  // token0 abondant et token2 rare. Reserves finales approx
-  // [1.21e10, 1e10, 0.79e10], toutes dans la bande 13-53 %.
+  // _seedSkewedPool unbalances the pool with a preliminary swap that stays
+  // within the bands. The swap goes from token0 to token2, making
+  // token0 abundant and token2 scarce. Final reserves approx
+  // [1.21e10, 1e10, 0.79e10], all within the 13-53 % band.
   function _seedSkewedPool() internal {
     pool.addLiquidity(0, 1e10, 0);
     pool.swap(0, 1e9, 2, 0);
   }
 
-  // Pose un gestionnaire pour le mandat `epoch`, transporte l'horloge
-  // au debut de ce mandat, et appelle setFee(feeNum) si feeNum != 0.
+  // Set a manager for mandate `epoch`, carry the clock to the start of
+  // this mandate, and call setFee(feeNum) if feeNum != 0.
   function _setManagerAndSetFee(uint256 epoch, uint256 feeNum) internal {
     pool.setManager(epoch, MANAGER);
     _warpTo(epoch, 0);
@@ -64,138 +64,138 @@ abstract contract FeeSplitTestBase is Test, PoolTestBase {
 }
 
 // ---------------------------------------------------------------------------
-// I] Bornes croisees-multipliees (test 5.2.4 + 10d)
+// I] Cross-multiplied bounds (test 5.2.4 + 10d)
 //
-// Trois bornes vivent dans le contrat, et chacune est codee en dur dans
-// sa propre unite (FEE_NUM sur FEE_DEN, TOL_BPS sur TOL_DEN, BPS sur
-// 10000). Les tests suivants affirment l'INDEPENDANCE de ces unites en
-// montrant que les produits croises ne se telescopent pas : un 50 bp
-// (MAX_FEE_NUM * 10000) ne donne pas le meme resultat qu'un 50 bp
-// (MAX_FEE_NUM * FEE_DEN). Si une unite etait silencieusement
-// remplacee par une autre, un de ces tests tomberait. C'est aussi le
-// garde-fou contre une refactorisation future qui chercherait a
-// factoriser les denominateurs.
+// Three bounds live in the contract, each hard-coded in its own unit
+// (FEE_NUM over FEE_DEN, TOL_BPS over TOL_DEN, BPS over 10000). The
+// following tests assert the INDEPENDENCE of these units by showing
+// that the cross products do not telescope: a 50 bp (MAX_FEE_NUM *
+// 10000) does not give the same result as a 50 bp (MAX_FEE_NUM *
+// FEE_DEN). If a unit were silently replaced by another, one of these
+// tests would fail. It is also the guard against a future
+// refactoring that would try to factor out the
+// denominators.
 // ---------------------------------------------------------------------------
 
 contract FeeSplitBoundednessTest is FeeSplitTestBase {
 
   function test_MaxFeeNumAsBpsEqualsFiftyBps() public view {
-    // 50 bp en valeur absolue, sur FEE_DEN. MAX_FEE_NUM = 50, FEE_DEN =
-    // 10000, donc 50 * 10000 = 5e5 = 50 * FEE_DEN. Le plafond du
-    // protocole est bien 0,50 % du swapper, jamais davantage.
+    // 50 bp in absolute value, over FEE_DEN. MAX_FEE_NUM = 50, FEE_DEN =
+    // 10000, so 50 * 10000 = 5e5 = 50 * FEE_DEN. The protocol ceiling is
+    // indeed 0.50 % of the swapper, never more.
     assertEq(
       pool.MAX_FEE_NUM() * 10000,
       50 * pool.FEE_DEN(),
-      "MAX_FEE_NUM * 10000 doit valoir 50 * FEE_DEN (MAX_FEE_NUM est code en bp, pas en fraction de FEE_DEN)"
+      "MAX_FEE_NUM * 10000 must equal 50 * FEE_DEN (MAX_FEE_NUM is coded in bp, not as a fraction of FEE_DEN)"
     );
   }
 
   function test_MinFeeNumAsBpsEqualsOneBp() public view {
-    // 1 bp en valeur absolue, sur FEE_DEN. MIN_FEE_NUM est pose a la
-    // construction, et le test Pool.constructor.test.ts II.B epingle
-    // deja que _minFeeNum = 1 est accepte. Le present test fixe la
-    // MEME borne du point de vue de l'unite, en montrant que le contrat
-    // n'a pas re-echelle la bande pour economiser un mot de storage.
+    // 1 bp in absolute value, over FEE_DEN. MIN_FEE_NUM is set at
+    // construction, and the test Pool.constructor.test.ts II.B already pins
+    // that _minFeeNum = 1 is accepted. This test fixes the SAME bound from
+    // the unit's point of view, by showing that the contract did not rescale
+    // the band to save a storage word.
     assertEq(
       pool.MIN_FEE_NUM() * 10000,
       1 * pool.FEE_DEN(),
-      "MIN_FEE_NUM * 10000 doit valoir 1 * FEE_DEN (1 bp code en dur, jamais 0)"
+      "MIN_FEE_NUM * 10000 must equal 1 * FEE_DEN (1 bp hard-coded, never 0)"
     );
   }
 
   function test_UnbalanceTolBpsTimes10000EqualsTwoHundredTps() public view {
-    // 200 bps = 2 % en valeur absolue, sur TOL_DEN (10000). La bande
-    // morte de la surcharge directionnelle est bien 2 %, et c'est une
-    // constante du contrat, pas un parametre de deploiement. Si un
-    // refactoring futur decidait d'exposer UNBALANCE_TOL_BPS en
-    // parametre, ce test devrait sauter, mais le caractere "code en
-    // dur" est aujourd'hui une propriete du design.
+    // 200 bps = 2 % in absolute value, over TOL_DEN (10000). The dead band
+    // of the directional surcharge is indeed 2 %, and it is a contract
+    // constant, not a deployment parameter. If a future refactoring
+    // decided to expose UNBALANCE_TOL_BPS as a parameter, this test would
+    // have to break, but its "hard-coded" nature is today a property of
+    // the design.
     assertEq(
       pool.UNBALANCE_TOL_BPS() * 10000,
       200 * pool.TOL_DEN(),
-      "UNBALANCE_TOL_BPS * 10000 doit valoir 200 * TOL_DEN (la bande morte est codee en dur a 2 %)"
+      "UNBALANCE_TOL_BPS * 10000 must equal 200 * TOL_DEN (the dead band is hard-coded at 2 %)"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// II] Deploiement avec FEE_DEN non divisible (test 10e)
+// II] Deployment with a non-divisible FEE_DEN (test 10e)
 //
-// L'idee est de deployer un pool avec un denominateur de frais qui
-// ne divise pas exactement les bornes, pour verifier que le
-// constructeur borne en valeur ABSOLUE et non en fraction de FEE_DEN.
-// En pratique FEE_DEN est `constant` (Pool.sol:36), donc on ne peut
-// PAS le modifier apres deploiement. La voie usuelle (un wrapper de
-// fork) demanderait un fixture externe, ce qui est hors du perimetre
-// de ce fichier.
+// The idea is to deploy a pool with a fee denominator that does not
+// divide the bounds exactly, to verify that the constructor bounds in
+// ABSOLUTE value and not as a fraction of FEE_DEN. In practice
+// FEE_DEN is `constant` (Pool.sol:36), so it CANNOT be modified after
+// deployment. The usual route (a fork wrapper) would need an external
+// fixture, which is out of the scope
+// of this file.
 //
-// La section est donc documentee en FIXME et le test est
-// systematiquement skip. La migration (section IV) essaie une autre
-// voie.
+// The section is therefore documented as a FIXME and the test is
+// systematically skipped. The migration (section IV) tries another
+// route.
 // ---------------------------------------------------------------------------
 
 contract FeeSplitFeeDenNotDivisibleTest is FeeSplitTestBase {
 
   function test_MinFeeNumZeroIsAcceptedAsZeroBp() public {
-    // FIXME: FEE_DEN est constant (Pool.sol:36), donc on ne peut pas
-    // deployer un pool avec un denominateur different. Ce test ne
-    // peut pas etre execute sans modifier Pool.sol, ce qui est hors
-    // du perimetre I.2. Le skip ci-dessous est la position
-    // explicite de ce fichier : la migration est documentee dans
-    // la section IV, et ce test reprendrait sa place quand le
-    // fork ou la parameterisation de FEE_DEN sera ajoute.
+    // FIXME: FEE_DEN is constant (Pool.sol:36), so a pool cannot be
+    // deployed with a different denominator. This test cannot be
+    // run without modifying Pool.sol, which is out of the scope
+    // of I.2. The skip below is this file's explicit position:
+    // the migration is documented in section IV, and this test would
+    // come back into play when the fork or the FEE_DEN
+    // parameterization is added.
     vm.skip(true);
   }
 }
 
 // ---------------------------------------------------------------------------
-// III] Invariant I1 — conservation des frais
+// III] Invariant I1: fee conservation
 //
-// Le coeur de l'etape 8 du plan (build-auction.md 7.2 I1) : pour
-// chaque token, le solde ERC-20 du pool couvre sa reserve plus les
-// frais accredites et pas encore tires. C'est la propriete qui ferme
-// la regression silencieuse "le pool promet plus de fees qu'il n'a
-// d'argent", et la base sur laquelle repose la garantie
-// "claimManagerFees / claimProtocolFees ne reverteront pas par
-// manque de fonds".
+// The core of step 8 of the plan (build-auction.md 7.2 I1): for each
+// token, the pool's ERC-20 balance covers its reserve plus the accrued
+// and not yet withdrawn fees. This is the property that closes the
+// silent regression "the pool promises more fees than it has money",
+// and the basis on which the guarantee
+// "claimManagerFees / claimProtocolFees will not revert for lack of
+// funds" rests.
 //
-// Deux invariants :
+// Two invariants:
 //
-//   A) balance >= reserves + protocolFeesOwed + sum(feesOwed[m]) :
-//      pour chaque token, le pool ne s'est pas engage au-dela de ses
-//      fonds. C'est l'invariant d'EXISTENCE des tirages.
+//   A) balance >= reserves + protocolFeesOwed + sum(feesOwed[m]):
+//      for each token, the pool has not committed beyond its funds.
+//      This is the invariant of the EXISTENCE of withdrawals.
 //
-//   B) conservation stricte : la difference entre la variation du
-//      solde et la variation des reserves vaut la variation des
-//      registres, sur tout swap. C'est l'invariant de COMPTABILITE,
-//      plus fort que A : non seulement le pool couvre ses
-//      engagements, mais il ne detient pas non plus d'argent
-//      "fantome" que les registres ne traceraient pas.
+//   B) strict conservation: the difference between the balance change
+//      and the reserve change equals the registry change, on any
+//      swap. This is the ACCOUNTING invariant, stronger than A: not
+//      only does the pool cover its commitments, it also holds no
+//      "phantom" money that the registries would not
+//      trace.
 // ---------------------------------------------------------------------------
 
 contract FeeSplitInvariantTest is FeeSplitTestBase {
 
-  // L'invariant Foundry exige une cible explicite. C'est la pool
-  // elle-meme, posee avant le setUp du handler.
+  // The Foundry invariant requires an explicit target. It is the pool
+  // itself, set before the handler's setUp.
   function setUp() public override {
     super.setUp();
     targetContract(address(this));
   }
 
-  // Pas de handler : l'invariant est pose directement sur l'etat
-  // final du pool, apres une sequence d'appels. Pour etre aussi
-  // robuste qu'un invariant Foundry classique, il faudrait un
-  // handler, mais le scope de ce fichier se limite a la migration
-  // I.2 et le handler complet appartient a Pool.invariant.t.sol.
-  // Les tests ci-dessous utilisent donc des sequences posees a la
-  // main.
+  // No handler: the invariant is set directly on the final state of the
+  // pool, after a sequence of calls. To be as robust as a classic
+  // Foundry invariant, a handler would be needed, but the scope of
+  // this file is limited to migration I.2 and the full handler
+  // belongs to Pool.invariant.t.sol. The tests below therefore use
+  // sequences set up
+  // by hand.
 
   function _totalOwedForToken(uint256 tokenIndex) internal view returns (uint256) {
-    // Somme sur tous les gestionnaires (en pratique, 0 ou 1 sur
-    // cette fixture) du registre feesOwed[m][tokenIndex]. Le
-    // mapping est iterable en theorie mais pas en Solidity ; on
-    // utilise le fait que seul MANAGER est susceptible d'etre
-    // nomme dans nos tests, et address(0) n'accumule rien
+    // Sum over all managers (in practice, 0 or 1 on this fixture) of the
+    // registry feesOwed[m][tokenIndex]. The mapping is iterable in
+    // theory but not in Solidity; we use the fact that only MANAGER is
+    // likely to be named in our tests, and address(0) accumulates
+    // nothing
     // (Pool.sol:354).
     return pool.feesOwed(MANAGER, tokenIndex) + pool.feesOwed(address(0), tokenIndex);
   }
@@ -220,39 +220,39 @@ contract FeeSplitInvariantTest is FeeSplitTestBase {
     }
   }
 
-  // Sequence 1 : un swap equilibre sur un pool sans gestionnaire,
-  // suivi d'un claimProtocolFees. Apres le claim, l'invariant
-  // tient toujours : la balance a baisse du montant du claim, et
-  // le registre aussi, par construction (CEI : remise a zero avant
-  // le transfert).
+  // Sequence 1: a balanced swap on a pool with no manager, followed by
+  // a claimProtocolFees. After the claim, the invariant still holds:
+  // the balance dropped by the claim amount, and so did the registry,
+  // by construction (CEI: zeroing
+  // before the transfer).
   function test_InvariantI1_BalanceCoversReservesAndOwed_AfterSwapAndClaim() public {
     _seedBalancedPool();
 
-    // Un swap, qui credite protocolFeesOwed[0] de protocolCut.
+    // A swap, which credits protocolFeesOwed[0] with protocolCut.
     pool.swap(0, 1e8, 1, 0);
 
     _balanceCoversReservesAndOwed();
 
-    // Un claim, qui vide protocolFeesOwed[0] et decremente la
-    // balance du pool du meme montant.
+    // A claim, which empties protocolFeesOwed[0] and decrements the
+    // pool balance by the same amount.
     pool.claimProtocolFees(0);
 
     _balanceCoversReservesAndOwed();
   }
 
-  // Sequence 2 : un swap sur un pool avec gestionnaire pose, qui
-  // credite feesOwed[manager][0] ET protocolFeesOwed[0], suivi
-  // d'un claimManagerFees puis d'un claimProtocolFees. L'invariant
-  // tient a chaque etape, ce qui verifie que la double ecriture
-  // du contrat (Pool.sol:354-358) ne cree pas d'engagement
-  // fantome.
+  // Sequence 2: a swap on a pool with a manager set, which credits
+  // feesOwed[manager][0] AND protocolFeesOwed[0], followed by a
+  // claimManagerFees then a claimProtocolFees. The invariant holds
+  // at each step, which verifies that the contract's double write
+  // (Pool.sol:354-358) does not create a phantom
+  // commitment.
   function test_InvariantI1_BalanceCoversReservesAndOwed_WithManagerAndBothClaims() public {
     _seedBalancedPool();
-    _setManagerAndSetFee(1, 10); // manager pose, tarif dans la bande
+    _setManagerAndSetFee(1, 10); // manager set, rate within the band
 
-    // Le test setManagerAndSetFee a deja transporte l'horloge, mais
-    // _seedBalancedPool l'a rebasculee sur l'epoch 0 (un swap
-    // immediat en epoch 1 necessite un re-warp). On rebascule ici.
+    // The setManagerAndSetFee test already carried the clock, but
+    // _seedBalancedPool switched it back to epoch 0 (an immediate swap in
+    // epoch 1 needs a re-warp). Switch again here.
     _warpTo(1, 0);
 
     pool.swap(0, 1e8, 1, 0);
@@ -266,11 +266,11 @@ contract FeeSplitInvariantTest is FeeSplitTestBase {
     _balanceCoversReservesAndOwed();
   }
 
-  // Sequence 3 : sur un pool skew, plusieurs swaps successifs
-  // depuis la jambe abondante. Chaque swap credite un peu de frais,
-  // et l'invariant tient apres chaque etape. C'est la version
-  // I.2-aware de l'invariant "le pool arbitre reste solvable face
-  // a la surcharge directionnelle".
+  // Sequence 3: on a skewed pool, several successive swaps from the
+  // abundant leg. Each swap credits a little fee, and the invariant
+  // holds after each step. This is the I.2-aware version of the
+  // invariant "the arbitraged pool stays solvent under the directional
+  // surcharge".
   function test_InvariantI1_BalanceCoversReservesAndOwed_RepeatedSkewedSwaps() public {
     _seedSkewedPool();
 
@@ -280,13 +280,13 @@ contract FeeSplitInvariantTest is FeeSplitTestBase {
     }
   }
 
-  // Sequence 4 : conservation stricte sur un seul swap. La somme
-  // (balance - reserve) avant le swap vaut la somme (balance -
-  // reserve - protocolFeesOwed - sum(feesOwed)) apres le swap,
-  // parce que le swap ajoute _amount a la balance, _amount -
-  // protocolCut - managerCut a la reserve, et credite les registres
-  // de la difference. Les autres termes (le swap ne touche pas aux
-  // soldes sortants) ne bougent pas.
+  // Sequence 4: strict conservation on a single swap. The sum
+  // (balance - reserve) before the swap equals the sum (balance -
+  // reserve - protocolFeesOwed - sum(feesOwed)) after the swap,
+  // because the swap adds _amount to the balance, _amount -
+  // protocolCut - managerCut to the reserve, and credits the registries
+  // with the difference. The other terms (the swap does not touch the
+  // outgoing balances) do not move.
   function test_InvariantI2_StrictConservationOfFeesPerSwap() public {
     _seedBalancedPool();
 
@@ -300,11 +300,11 @@ contract FeeSplitInvariantTest is FeeSplitTestBase {
     uint256 reserveAfter = pool.reserves(0);
     uint256 protocolOwedAfter = pool.protocolFeesOwed(0);
 
-    // Variation de la balance = _amount (le transferFrom entrant).
-    // Variation de la reserve = _amount - protocolCut (sans
-    // manager). Variation du registre = +protocolCut.
-    // La difference (balance - reserve - protocolOwed) doit etre
-    // inchangee :
+    // Balance change = _amount (the incoming transferFrom).
+    // Reserve change = _amount - protocolCut (without a
+    // manager). Registry change = +protocolCut.
+    // The difference (balance - reserve - protocolOwed) must be
+    // unchanged:
     uint256 netBefore = balBefore - reserveBefore - protocolOwedBefore;
     uint256 netAfter = balAfter - reserveAfter - protocolOwedAfter;
     assertEq(
@@ -313,35 +313,35 @@ contract FeeSplitInvariantTest is FeeSplitTestBase {
       string.concat(
         "I2 : balance - reserve - protocolFeesOwed a change de ",
         vm.toString(int256(netAfter) - int256(netBefore)),
-        " (devrait etre inchange sur un swap sans manager)"
+        " (should be unchanged on a swap with no manager)"
       )
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// IV] Migrations FEE_DEN — la derive du floor porte son unite
+// IV] FEE_DEN migrations: the floor drift carries its unit
 //
-// Si FEE_DEN etait un parametre du constructeur (au lieu d'une
-// constante), deployer un pool avec FEE_DEN = 1e6 et MIN_FEE_NUM = 10
-// donnerait une fee effective de 10/1e6 = 1e-5, soit 1 bp en valeur
-// absolue, independamment du denominateur. C'est la propriete que
-// cette section verifierait : la derive du floor porte son unite, et
-// un passage a FEE_DEN = 1e6 ne change pas la fee effective de 1 bp
-// du minimum.
+// If FEE_DEN were a constructor parameter (instead of a constant),
+// deploying a pool with FEE_DEN = 1e6 and MIN_FEE_NUM = 10 would give
+// an effective fee of 10/1e6 = 1e-5, i.e. 1 bp in absolute value,
+// regardless of the denominator. This is the property this section
+// would verify: the floor drift carries its unit, and a move to
+// FEE_DEN = 1e6 does not change the effective 1 bp fee of the
+// minimum.
 //
-// En l'etat (FEE_DEN constant), ce test ne peut pas etre execute.
-// La section reste en place comme rappel de la migration a venir.
+// As things stand (FEE_DEN constant), this test cannot be run.
+// The section stays in place as a reminder of the migration to come.
 // ---------------------------------------------------------------------------
 
 contract FeeSplitFeeDenMigrationTest is FeeSplitTestBase {
 
   function test_FeeDenMigration_FloorCarriesItsUnit() public {
-    // FIXME: FEE_DEN est constant (Pool.sol:36). Pour deployer un
-    // pool avec un denominateur different, il faudrait soit un
-    // fork sur un mainnet, soit une parameterisation du
-    // constructeur. Aucune des deux n'est en place dans le
-    // perimetre I.2, donc ce test est skip.
+    // FIXME: FEE_DEN is constant (Pool.sol:36). To deploy a
+    // pool with a different denominator, one would need either a
+    // fork on a mainnet, or a parameterization of the
+    // constructor. Neither is in place within the
+    // scope of I.2, so this test is skipped.
     vm.skip(true);
   }
 }

@@ -5,59 +5,59 @@ import {Test} from "forge-std/Test.sol";
 import {PoolTestBase} from "./PoolTestBase.sol";
 import {Pool} from "../contracts/Pool.sol";
 
-// Couche Solidity d'I.4 : la MECANIQUE de l'accumulateur de loyer, isolee
-// de tout parcours multi-comptes. Meme partage que Pool.feeInForce.t.sol vs
-// Pool.feeInForce.test.ts : la couche TypeScript (test/Pool.rent.test.ts)
-// reproduit le parcours reel (approve, addLiquidity, claimRent en MRN entre
-// comptes distincts), celle-ci force le temps a la seconde avec `vm.warp`
-// et verifie deux choses que le parcours reseau ne formule pas bien :
+// Solidity layer of I.4: the MECHANICS of the rent accumulator, isolated
+// from any multi-account journey. Same split as Pool.feeInForce.t.sol vs
+// Pool.feeInForce.test.ts: the TypeScript layer (test/Pool.rent.test.ts)
+// reproduces the real journey (approve, addLiquidity, claimRent in MRN between
+// distinct accounts), this one forces time to the second with `vm.warp`
+// and checks two things the network journey does not state well:
 //
-//   1. `_updateRent` fait croitre `accPerShare` d'EXACTEMENT
-//      `dt * rentRate / totalSupply()` par tranche (echelle 1e18 unique,
-//      build-auction.md 4.4). C'est la formule, pas une sortie observee.
-//   2. L'ORDRE de `_update`, le choke point d'OZ v5 (build-auction.md E5) :
-//      l'accru du SENDER est capture sur son solde PRE-transfert, et le
-//      RECEIVER n'herite d'AUCUN accru anterieur a l'instant ou il recoit
-//      les parts (mint comme transfert).
+//   1. `_updateRent` grows `accPerShare` by EXACTLY
+//      `dt * rentRate / totalSupply()` per slice (single 1e18 scale,
+//      build-auction.md 4.4). This is the formula, not an observed output.
+//   2. The ORDER of `_update`, OZ v5's choke point (build-auction.md E5):
+//      the SENDER's accrual is captured on its PRE-transfer balance, and the
+//      RECEIVER inherits NO accrual older than the moment it receives
+//      the shares (mint as well as transfer).
 //
-// address(this) joue a la fois l'owner, l'enchere (via setAuction) et le
-// LP1 : c'est voulu, on veut isoler l'accumulateur, pas le controle d'acces
-// (couvert cote TypeScript).
+// address(this) plays owner, auction (via setAuction) and LP1 at once:
+// intended, we want to isolate the accumulator, not access control
+// (covered on the TypeScript side).
 
 contract PoolRentAccumulatorTest is Test, PoolTestBase {
 
-  uint256 internal constant SEED = 100e8;      // amorce par jambe -> supply 3e10
-  uint256 internal constant EPOCH = 14400;     // EPOCH_DURATION, cf. PoolTestBase
-  uint256 internal constant RENT = 14400e18;   // rentRate tombe sur 1e36 pile
+  uint256 internal constant SEED = 100e8;      // seed per leg -> supply 3e10
+  uint256 internal constant EPOCH = 14400;     // EPOCH_DURATION, see PoolTestBase
+  uint256 internal constant RENT = 14400e18;   // rentRate lands exactly on 1e36
   uint256 internal constant SCALE = 1e18;
 
   address internal constant LP2 = address(0xB0B2);
 
   function setUp() public override {
     super.setUp();
-    pool.setAuction(address(this)); // le test joue l'enchere
-    pool.addLiquidity(0, SEED, 0);  // address(this) devient LP1
+    pool.setAuction(address(this)); // the test plays the auction
+    pool.addLiquidity(0, SEED, 0);  // address(this) becomes LP1
   }
 
   function _notify(uint256 amount) internal {
-    // M2 (I.7) : le Pool TIRE, l'Auction ne POUSSE plus. `address(this)`
-    // joue l'enchere (cf. setUp), il a recu tout le MRN mint par le
-    // deployer de MRN (transfert direct au test contrat, ou via MRN
-    // pre-mint). L'approbation est posee ici, exactement le `max`
-    // suffisant pour un seul notifyRent — la section V de
-    // Pool.rent.test.ts pose `max` et verifie la solvabilite au centime
-    // pres.
+    // M2 (I.7): the Pool PULLS, the Auction no longer PUSHES. `address(this)`
+    // plays the auction (see setUp), it received all the MRN minted by the
+    // MRN deployer (direct transfer to the test contract, or via MRN
+    // pre-mint). The approval is set here, exactly the `max`
+    // sufficient for a single notifyRent. Section V of
+    // Pool.rent.test.ts sets `max` and checks solvency to the cent
+    // exactly.
     mrn.approve(address(pool), amount);
     pool.notifyRent(amount);
   }
 
-  // Touche minimale qui declenche `_updateRent` sans reamorcer le stream ni
-  // bouger totalSupply : un transfert de zero vers soi-meme.
+  // Minimal touch that triggers `_updateRent` without reseeding the stream or
+  // moving totalSupply: a zero transfer to self.
   function _touch() internal {
     pool.transfer(address(this), 0);
   }
 
-  // --- 1. La formule de l'accumulateur -----------------------------------
+  // --- 1. The accumulator formula ----------------------------------------
 
   function test_UpdateRent_AccumulatorGrowsByExactlyDtRateOverSupply() public {
     _notify(RENT);
@@ -69,11 +69,11 @@ contract PoolRentAccumulatorTest is Test, PoolTestBase {
     vm.warp(start + dt);
     _touch();
 
-    // build-auction.md 4.4 : accPerShare += dt * rentRate / totalSupply().
+    // build-auction.md 4.4: accPerShare += dt * rentRate / totalSupply().
     assertEq(
       pool.accPerShare(),
       dt * rate / supply,
-      "accPerShare doit suivre dt * rentRate / totalSupply (echelle 1e18 unique)"
+      "accPerShare must follow dt * rentRate / totalSupply (single 1e18 scale)"
     );
   }
 
@@ -88,34 +88,34 @@ contract PoolRentAccumulatorTest is Test, PoolTestBase {
     vm.warp(start + EPOCH);
     _touch();
 
-    // Sur le mandat entier, l'accumulateur vaut EPOCH * rentRate / supply,
-    // et rentRate * EPOCH / 1e18 == RENT : le stream entier est distribue.
-    assertEq(pool.accPerShare(), EPOCH * rate / supply, "somme des tranches == stream entier");
-    assertEq(rate * EPOCH / SCALE, RENT, "rentRate * EPOCH / 1e18 restitue le montant notifie");
+    // Over the whole mandate, the accumulator equals EPOCH * rentRate / supply,
+    // and rentRate * EPOCH / 1e18 == RENT: the whole stream is distributed.
+    assertEq(pool.accPerShare(), EPOCH * rate / supply, "sum of slices == whole stream");
+    assertEq(rate * EPOCH / SCALE, RENT, "rentRate * EPOCH / 1e18 returns the notified amount");
   }
 
-  // --- 2. L'ordre de `_update` (build-auction.md E5) --------------------
+  // --- 2. The order of `_update` (build-auction.md E5) ------------------
 
   function test_UpdateOnTransfer_SenderKeepsPreTransferAccrual_ReceiverGetsNothingPrior() public {
     _notify(RENT);
     uint256 rentEnd = pool.rentEnd();
-    vm.warp(rentEnd - EPOCH / 2); // mi-stream
+    vm.warp(rentEnd - EPOCH / 2); // mid-stream
 
     uint256 balPre = pool.balanceOf(address(this));
     pool.transfer(LP2, balPre);
 
     uint256 acc = pool.accPerShare();
 
-    // Sender : accru capture sur le solde PRE-transfert (sa dette valait 0).
+    // Sender: accrual captured on the PRE-transfer balance (its debt was 0).
     assertEq(
       pool.rentPending(address(this)),
       balPre * acc / SCALE,
-      "le sender garde l'accru de la periode ou il detenait les parts"
+      "the sender keeps the accrual of the period in which they held the shares"
     );
-    // Receiver neuf : AUCUN accru anterieur au transfert.
+    // New receiver: NO accrual older than the transfer.
     assertEq(pool.rentPending(LP2), 0, "le receiver n'herite d'aucun accru anterieur");
-    // Sa dette part de l'accumulateur courant.
-    assertEq(pool.rentDebt(LP2), balPre * acc / SCALE, "dette du receiver = solde recu * accPerShare / 1e18");
+    // Its debt starts from the current accumulator.
+    assertEq(pool.rentDebt(LP2), balPre * acc / SCALE, "receiver debt = received balance * accPerShare / 1e18");
   }
 
   function test_UpdateOnMint_LateDepositorHasNoClaimOnEarlierRent() public {
@@ -123,7 +123,7 @@ contract PoolRentAccumulatorTest is Test, PoolTestBase {
     uint256 rentEnd = pool.rentEnd();
     vm.warp(rentEnd - EPOCH / 2);
 
-    // LP2 se finance et depose a mi-stream.
+    // LP2 funds itself and deposits mid-stream.
     wbtc.transfer(LP2, SEED);
     cbbtc.transfer(LP2, SEED);
     lbtc.transfer(LP2, SEED);
@@ -134,11 +134,11 @@ contract PoolRentAccumulatorTest is Test, PoolTestBase {
     pool.addLiquidity(0, SEED, 0);
     vm.stopPrank();
 
-    assertEq(pool.rentPending(LP2), 0, "un depot a mi-stream ne donne aucune creance sur la premiere moitie");
+    assertEq(pool.rentPending(LP2), 0, "a mid-stream deposit gives no claim on the first half");
     assertEq(
       pool.rentDebt(LP2),
       pool.balanceOf(LP2) * pool.accPerShare() / SCALE,
-      "la dette du nouveau LP part de l'accumulateur courant"
+      "the new LP's debt starts from the current accumulator"
     );
   }
 
@@ -151,80 +151,80 @@ contract PoolRentAccumulatorTest is Test, PoolTestBase {
     uint256[3] memory minOut;
     pool.removeLiquidity(balPre, minOut);
 
-    assertEq(pool.balanceOf(address(this)), 0, "toutes les parts brulees");
+    assertEq(pool.balanceOf(address(this)), 0, "all shares burned");
     assertEq(
       pool.rentPending(address(this)),
       balPre * pool.accPerShare() / SCALE,
-      "l'accru est fige sur le solde pre-burn (sa dette valait 0)"
+      "the accrual is frozen on the pre-burn balance (its debt was 0)"
     );
   }
 
-  // --- 3. claimable(address) : la vue rend ce que claimRent transfere ----
+  // --- 3. claimable(address): the view returns what claimRent transfers ----
 
-  // claimable(u) doit rendre, au wei pres, ce que claimRent() transfere dans
-  // la meme foulee. C'est l'egalite que l'invariant Foundry differentiel I.6
-  // generalisera ; ici on l'epingle sur un parcours concret. address(this)
-  // detient les parts LP1 posees au setUp (cf. en-tete du fichier), le
-  // claimant est donc le contrat de test lui-meme : ni compte distinct ni
-  // vm.prank. `claimable` projette l'accumulateur via `_accProjected()` a
-  // block.timestamp ; `claimRent` appelle `_updateRent()` qui ecrit cette
-  // meme projection puis lit accPerShare. Aucun warp entre les deux : meme
-  // timestamp, donc egalite exacte, pas seulement approchee.
+  // claimable(u) must return, to the wei, what claimRent() transfers in
+  // the same stride. This is the equality that the differential Foundry invariant I.6
+  // will generalise; here we pin it on a concrete journey. address(this)
+  // holds the LP1 shares set at setUp (see file header), so the
+  // claimant is the test contract itself: neither a distinct account nor
+  // vm.prank. `claimable` projects the accumulator via `_accProjected()` at
+  // block.timestamp; `claimRent` calls `_updateRent()` which writes this
+  // same projection then reads accPerShare. No warp between the two: same
+  // timestamp, hence exact equality, not merely approximate.
   function test_ClaimableMatchesClaimRentTransfer() public {
     _notify(RENT);
     uint256 start = pool.rentLastUpdate();
-    vm.warp(start + EPOCH / 2); // mi-stream : l'accru vivant est non nul
+    vm.warp(start + EPOCH / 2); // mid-stream: the live accrual is non-zero
 
     uint256 quoted = pool.claimable(address(this));
-    assertGt(quoted, 0, "fixture : claimable doit etre non nul pour tester l'egalite");
+    assertGt(quoted, 0, "fixture: claimable must be nonzero to test the equality");
 
     uint256 balBefore = mrn.balanceOf(address(this));
     pool.claimRent();
     assertEq(
       mrn.balanceOf(address(this)) - balBefore,
       quoted,
-      "claimable(u) doit rendre exactement ce que claimRent() transfere"
+      "claimable(u) must return exactly what claimRent() transfers"
     );
   }
 
-  // claimable == 0 -> claimRent() revert ZeroRentOwed. LP2 n'a jamais detenu
-  // de parts : sa vue est nulle et le tirage doit revert. C'est la surface
-  // de revert que l'invariant differentiel couvrira aussi (une vue a zero
-  // n'autorise aucun transfert).
+  // claimable == 0 -> claimRent() reverts ZeroRentOwed. LP2 never held
+  // shares: its view is zero and the pull must revert. This is the revert
+  // surface the differential invariant will also cover (a zero view
+  // authorises no transfer).
   function test_ClaimRentRevertsWhenClaimableIsZero() public {
     _notify(RENT);
     vm.warp(pool.rentLastUpdate() + EPOCH / 2);
 
-    assertEq(pool.claimable(LP2), 0, "LP2 sans parts : claimable doit etre nul");
+    assertEq(pool.claimable(LP2), 0, "LP2 without shares: claimable must be zero");
 
     vm.prank(LP2);
     vm.expectRevert(Pool.ZeroRentOwed.selector);
     pool.claimRent();
   }
 
-  // --- 4. M2 (I.7) : pull depuis l'Auction, garde d'approbation ----
+  // --- 4. M2 (I.7): pull from the Auction, approval guard ----
 
-  // M2 — le Pool TIRE, l'Auction ne POUSSE plus. Sans approbation de
-  // l'Auction (ici `address(this)`) vers le Pool, `safeTransferFrom`
-  // reverte `ERC20InsufficientAllowance` et la totalite de `notifyRent`
-  // est annulee (CEI : aucun effet d'etat engage). C'est l'echec
-  // bruyant documente en I.7 #10, preferable a une sur-declaration
-  // silencieuse de l'Auction (l'ancien push masquait l'approbation
-  // manquante : un _settle qui reverte apres le burn laissait l'Auction
-  // amputee de ses 30 %).
+  // M2: the Pool PULLS, the Auction no longer PUSHES. Without approval from
+  // the Auction (here `address(this)`) to the Pool, `safeTransferFrom`
+  // reverts `ERC20InsufficientAllowance` and the whole `notifyRent`
+  // is rolled back (CEI: no state effect committed). This is the loud
+  // failure documented in I.7 #10, preferable to a silent over-declaration
+  // by the Auction (the old push masked the missing approval:
+  // a _settle reverting after the burn left the Auction
+  // short of its 30%).
   //
-  // Aucune approbation posee dans le harnais : `address(this)` n'a
-  // jamais appele `mrn.approve(address(pool), ...)` — seul `_notify`
-  // pose l'approbation necessaire, et le test ci-dessous ne passe pas
-  // par lui.
+  // No approval set in the harness: `address(this)` never
+  // called `mrn.approve(address(pool), ...)`. Only `_notify`
+  // sets the necessary approval, and the test below does not go
+  // through it.
   function test_NotifyRentRevertsWithoutApproval() public {
     uint256 amount = 1e18;
-    // setUp a deja amorce le pool (l. 39 : `pool.addLiquidity(0, SEED, 0)`),
-    // donc la branche `else` (re-base du stream) est deja prise : on y voit
-    // le pull reverter apres que rentRate, rentEnd, rentLastUpdate et
-    // RentNotified ont ete poses. La CEI garantit que rien de ce qui
-    // precede n'est engage.
-    assertEq(mrn.allowance(address(this), address(pool)), 0, "aucune approbation posee par defaut");
+    // setUp already seeded the pool (l. 39: `pool.addLiquidity(0, SEED, 0)`),
+    // so the `else` branch (stream re-base) is already taken: here we see
+    // the pull revert after rentRate, rentEnd, rentLastUpdate and
+    // RentNotified have been set. CEI guarantees nothing that
+    // precedes is committed.
+    assertEq(mrn.allowance(address(this), address(pool)), 0, "no approval set by default");
 
     vm.expectRevert(); // ERC20InsufficientAllowance(address(pool), 0, 1e18)
     pool.notifyRent(amount);

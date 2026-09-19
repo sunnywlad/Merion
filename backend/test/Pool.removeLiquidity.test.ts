@@ -1,17 +1,17 @@
-// Suite fonctionnelle TypeScript pour Pool.removeLiquidity().
+// Functional TypeScript suite for Pool.removeLiquidity().
 //
-// Pourquoi TypeScript/viem plutot que Solidity ici : meme raison que pour
-// addLiquidity (voir Pool.addLiquidity.test.ts), avec un parcours utilisateur
-// plus court. Retirer de la liquidite ne demande aucun `approve` prealable :
-// le pool transfere VERS l'utilisateur (pas de transferFrom entrant a
-// autoriser), et le porteur de parts LP brule ses propres parts (l'ERC-20 LP,
-// c'est Pool lui-meme, `_burn` ne verifie qu'un solde, pas une allowance).
-// C'est quand meme de l'orchestration multi-contrats a travers l'ABI : trois
-// ERC-20 sortants dans la meme transaction, plus le token LP.
+// Why TypeScript/viem rather than Solidity here: same reason as for
+// addLiquidity (see Pool.addLiquidity.test.ts), with a shorter user journey.
+// Removing liquidity requires no prior `approve`:
+// the pool transfers TO the user (no incoming transferFrom to
+// authorize), and the LP share holder burns their own shares (the LP ERC-20
+// is Pool itself, `_burn` only checks a balance, not an allowance).
+// It is still multi-contract orchestration through the ABI: three
+// outgoing ERC-20s in the same transaction, plus the LP token.
 //
-// Voir test/README.md pour la demarche complete, la liste des cas limites
-// groupee par fonction, et pourquoi les fixtures ci-dessous sont dupliquees
-// depuis Pool.addLiquidity.test.ts plutot que partagees.
+// See test/README.md for the full approach, the list of edge cases
+// grouped by function, and why the fixtures below are duplicated
+// from Pool.addLiquidity.test.ts rather than shared.
 
 import { network } from "hardhat";
 import { describe, it } from "node:test";
@@ -21,33 +21,33 @@ import { ContractFunctionRevertedError } from "viem";
 const { viem, networkHelpers } = await network.create();
 
 // ---------------------------------------------------------------------------
-// Constantes du contrat (dupliquees ici en dur : Pool.sol est fige pour cette
-// tache, on ne lit pas ces valeurs depuis le contrat).
+// Contract constants (duplicated here as literals: Pool.sol is frozen for this
+// task, these values are not read from the contract).
 // ---------------------------------------------------------------------------
 
 const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD" as const;
 const MINIMUM_LIQUIDITY = 1000n;
-// Sur les fixtures de cette suite, les reserves valent au plus 1,25e11 : aucun
-// amountsOut ne peut donc jamais atteindre UINT72_MAX, ce qui en fait un
-// _minOut insatisfaisable par construction.
+// On this suite's fixtures, the reserves are at most 1.25e11: no
+// amountsOut can therefore ever reach UINT72_MAX, which makes it an
+// unsatisfiable _minOut by construction.
 const UINT72_MAX = 2n ** 72n - 1n;
-const DEFAULT_FEE_NUM = 5n; // reprend la valeur du Pool.t.sol d'origine
-const MIN_FEE_NUM = 1n; // _minFeeNum passe au constructeur, cf. PoolTestBase.sol
+const DEFAULT_FEE_NUM = 5n; // takes over the value of the original Pool.t.sol
+const MIN_FEE_NUM = 1n; // _minFeeNum passed to the constructor, cf. PoolTestBase.sol
 const ZERO_FEE_NUM = 0n;
 const EPOCH_DURATION = 14400n; // 4h, cf. build-auction.md 5.0 bis
 const PRIORITY_WINDOW = 12n; // cf. build-auction.md 5.0 bis
 
-// Codes de panic Solidity utilises dans cette suite (Panic(uint256)).
-const PANIC_ARITHMETIC_OVERFLOW = 17n; // 0x11 (couvre aussi bien un depassement qu'un sous-flow)
+// Solidity panic codes used in this suite (Panic(uint256)).
+const PANIC_ARITHMETIC_OVERFLOW = 17n; // 0x11 (covers an overflow as well as an underflow)
 
 // ---------------------------------------------------------------------------
-// Fixtures et helpers
+// Fixtures and helpers
 //
-// Dupliquees depuis Pool.addLiquidity.test.ts, deliberement. Ce fichier ouvre
-// sa propre connexion reseau via network.create() : la partager
-// avec l'autre fichier de test reviendrait a partager l'etat blockchain et le
-// cache de loadFixture entre deux fichiers qui tournent independamment, ce
-// qui est fragile (voir test/README.md pour la discussion complete).
+// Duplicated from Pool.addLiquidity.test.ts, deliberately. This file opens
+// its own network connection via network.create(): sharing it
+// with the other test file would mean sharing the blockchain state and the
+// loadFixture cache between two files that run independently, which
+// is fragile (see test/README.md for the full discussion).
 // ---------------------------------------------------------------------------
 
 async function deployTokensAndPool(feeNum: bigint) {
@@ -59,8 +59,8 @@ async function deployTokensAndPool(feeNum: bigint) {
   const mrn = await viem.deployContract("MRN", []);
   const tokens = [wbtc, cbbtc, lbtc] as const;
 
-  // Le 7e argument du constructeur, juste avant _owner, est l'adresse MRN
-  // que le Pool utilise pour verser le loyer LP (I.4).
+  // The 7th constructor argument, just before _owner, is the MRN address
+  // that the Pool uses to pay out the LP rent (I.4).
   const pool = await viem.deployContract("Pool", [
     [wbtc.address, cbbtc.address, lbtc.address],
     EPOCH_DURATION,
@@ -85,10 +85,10 @@ async function deployZeroFeeTokensAndPoolFixture() {
 
 type PoolFixture = Awaited<ReturnType<typeof deployTokensAndPoolFixture>>;
 
-// Mint `amount` des 3 tokens vers `account` et approuve le pool pour ce meme
-// montant sur chacun. Utilise ici uniquement pour amorcer les fixtures et
-// pour le depot du III.A (un aller-retour addLiquidity + removeLiquidity) :
-// removeLiquidity seul n'a besoin d'aucun approve, voir le commentaire d'en-tete.
+// Mint `amount` of the 3 tokens to `account` and approve the pool for the same
+// amount on each. Used here only to seed the fixtures and
+// for the deposit of III.A (an addLiquidity + removeLiquidity round trip):
+// removeLiquidity alone needs no approve, see the header comment.
 async function mintAndApprove(
   tokens: PoolFixture["tokens"],
   pool: PoolFixture["pool"],
@@ -105,8 +105,8 @@ function ceilDiv(numerator: bigint, denominator: bigint): bigint {
   return (numerator + denominator - 1n) / denominator;
 }
 
-// Mint et approuve, jambe par jambe, exactement ce qu'un depot ancre sur
-// `anchor` va reellement tirer sur chacun des trois tokens : amounts[i] =
+// Mint and approve, leg by leg, exactly what a deposit anchored on
+// `anchor` will actually pull on each of the three tokens: amounts[i] =
 // ceilDiv(_amount * reservesBefore[i], reservesBefore[anchor]) (Pool.sol:108).
 async function mintAndApproveForAnchoredDeposit(
   tokens: PoolFixture["tokens"],
@@ -142,11 +142,11 @@ async function readBalances(
   ];
 }
 
-// Rejette avec le panic Solidity `expectedCode`, et verifie que c'est bien
-// celui-la. Voir Pool.addLiquidity.test.ts pour la justification complete de
-// cette route (remonter la chaine `cause` jusqu'a un
-// ContractFunctionRevertedError, plutot que chercher le code hex par regex
-// dans le message d'erreur, qui peut matcher n'importe quoi d'autre).
+// Rejects with the Solidity panic `expectedCode`, and checks that it is indeed
+// that one. See Pool.addLiquidity.test.ts for the full justification of
+// this route (walking up the `cause` chain to a
+// ContractFunctionRevertedError, rather than searching for the hex code by regex
+// in the error message, which could match anything else).
 async function assertPanic(promise: Promise<unknown>, expectedCode: bigint) {
   try {
     await promise;
@@ -157,28 +157,28 @@ async function assertPanic(promise: Promise<unknown>, expectedCode: bigint) {
         assert.deepEqual(
           { errorName: current.data?.errorName, code: current.data?.args?.[0] },
           { errorName: "Panic", code: expectedCode },
-          `attendu un revert Panic(${expectedCode}), obtenu ${current.data?.errorName}(${current.data?.args})`,
+          `expected a revert Panic(${expectedCode}), got ${current.data?.errorName}(${current.data?.args})`,
         );
         return;
       }
       current = (current as { cause?: unknown }).cause;
     }
     assert.fail(
-      `aucun ContractFunctionRevertedError trouve dans la chaine d'erreurs ; erreur recue : ${String(error)}`,
+      `no ContractFunctionRevertedError found in the error chain; error received: ${String(error)}`,
     );
     return;
   }
-  assert.fail(`la fonction aurait du revert avec Panic(${expectedCode}), mais n'a pas revert`);
+  assert.fail(`the function should have reverted with Panic(${expectedCode}), but did not revert`);
 }
 
-const SEED_AMOUNT = 100n * 10n ** 8n; // pool amorce a 100 (8 decimales) sur chaque reserve
+const SEED_AMOUNT = 100n * 10n ** 8n; // pool seeded at 100 (8 decimals) on each reserve
 
 async function deploySeededPoolFixture() {
   const base = await deployTokensAndPoolFixture();
   const { depositor, tokens, pool } = base;
 
-  // Marge genereuse pour les depots/echanges additionnels effectues dans les
-  // tests qui reutilisent cette fixture.
+  // Generous margin for the additional deposits/swaps made in the
+  // tests that reuse this fixture.
   const headroom = SEED_AMOUNT * 10n;
   await mintAndApprove(tokens, pool, depositor, headroom);
 
@@ -187,14 +187,14 @@ async function deploySeededPoolFixture() {
   return { ...base, seedAmount: SEED_AMOUNT };
 }
 
-// Amorcage a montants egaux (Pool.sol:93) : reserves = [1e10, 1e10, 1e10],
-// totalSupply = 3e10 (somme des trois jambes, part brulee vers l'adresse
-// morte incluse).
+// Equal-amount seeding (Pool.sol:93): reserves = [1e10, 1e10, 1e10],
+// totalSupply = 3e10 (sum of the three legs, share burned to the dead
+// address included).
 //
-// 10% du totalSupply du pool amorce (3e10 / 10 = 3e9). Choisi parce qu'il
-// divise proprement les trois reserves : chaque amountsOut[i] vaut alors
-// exactement reserves[i] / 10 = 1e9, sans troncature qui polluerait les
-// assertions du cas nominal (section II.A).
+// 10% of the seeded pool's totalSupply (3e10 / 10 = 3e9). Chosen because it
+// divides the three reserves cleanly: each amountsOut[i] is then
+// exactly reserves[i] / 10 = 1e9, with no truncation that would pollute the
+// assertions of the nominal case (section II.A).
 const BURN_AMOUNT = 3n * 10n ** 9n; // 3 000 000 000
 const EXPECTED_NOMINAL_AMOUNTS_OUT: [bigint, bigint, bigint] = [
   SEED_AMOUNT / 10n,
@@ -202,16 +202,16 @@ const EXPECTED_NOMINAL_AMOUNTS_OUT: [bigint, bigint, bigint] = [
   SEED_AMOUNT / 10n,
 ];
 
-// Fixture dediee au pool desequilibre (section II.D). feeNum = 0, par choix
-// delibere : voir Pool.addLiquidity.test.ts pour la justification complete
-// (les depots/retraits "10% du pool" de cette section exigent des reserves
-// qui se divisent proprement, ce qu'un feeNum non nul ne garantirait pas).
+// Fixture dedicated to the imbalanced pool (section II.D). feeNum = 0, by deliberate
+// choice: see Pool.addLiquidity.test.ts for the full justification
+// (the "10% of the pool" deposits/withdrawals of this section require reserves
+// that divide cleanly, which a non-zero feeNum would not guarantee).
 //
-// Calcul a la main : amorcage a egalite, _amount = 1000e8 => reserves =
-// [1000e8, 1000e8, 1000e8]. Swap de 250e8, token0 -> token2, feeNum = 0 :
-//   amountOut = 250e8 * 1000e8 / (250e8 + 1000e8) = 200e8 (division exacte)
-// Reserves apres le swap : [1250e8, 1000e8, 800e8]. token0 devient l'actif le
-// plus ABONDANT (il a recu le swap), token2 le plus RARE (il en est sorti).
+// Hand calculation: equal seeding, _amount = 1000e8 => reserves =
+// [1000e8, 1000e8, 1000e8]. Swap of 250e8, token0 -> token2, feeNum = 0:
+//   amountOut = 250e8 * 1000e8 / (250e8 + 1000e8) = 200e8 (exact division)
+// Reserves after the swap: [1250e8, 1000e8, 800e8]. token0 becomes the most
+// ABUNDANT asset (it received the swap), token2 the SCARCEST (it came out of it).
 async function deployImbalancedPoolFixture() {
   const base = await deployZeroFeeTokensAndPoolFixture();
   const { depositor, tokens, pool } = base;
@@ -226,25 +226,25 @@ async function deployImbalancedPoolFixture() {
   return { ...base, seedAmount };
 }
 
-// Verifie qu'un compte qui depose (ancre sur token0) puis retire aussitot la
-// totalite des parts obtenues ne recupere jamais plus de `tokenIndex` qu'il
-// n'en a depense pour ce depot. Factorisee ici pour etre appelee depuis trois
-// `it` distincts, un par token : chaque token est une comparaison de solde
-// independante, donc un test et une assertion chacun (meme raisonnement que
-// assertCompositionPreservedWhenAnchoredOn dans le fichier addLiquidity).
+// Checks that an account that deposits (anchored on token0) then immediately withdraws all the
+// shares obtained never recovers more of `tokenIndex` than it
+// spent on that deposit. Factored out here to be called from three
+// distinct `it`, one per token: each token is an independent balance
+// comparison, hence one test and one assertion each (same reasoning as
+// assertCompositionPreservedWhenAnchoredOn in the addLiquidity file).
 //
-// Sur ce pool precis (fraichement amorce, reserves egales), l'aller-retour se
-// revele en pratique exactement sans perte : totalSupply vaut alors
-// exactement reserves[0] + reserves[1] + reserves[2], ce qui annule la
-// troncature entiere dans les deux sens (au depot comme au retrait), quel que
-// soit le montant depose. L'assertion ci-dessous reste un <= et non un == :
-// c'est la propriete generale qu'on veut garantir (ne jamais creer de
-// valeur), et l'egalite observee ici est un accident de cette configuration
-// precise.
+// On this specific pool (freshly seeded, equal reserves), the round trip
+// turns out in practice to be exactly lossless: totalSupply is then
+// exactly reserves[0] + reserves[1] + reserves[2], which cancels the
+// integer truncation in both directions (on deposit as on withdrawal), whatever
+// the amount deposited. The assertion below stays a <= and not an ==:
+// it is the general property we want to guarantee (never create
+// value), and the equality observed here is an accident of this
+// specific configuration.
 async function assertRoundTripNeverExceedsDeposit(tokenIndex: 0 | 1 | 2) {
   const { pool, tokens, other } = await networkHelpers.loadFixture(deploySeededPoolFixture);
   const reservesBefore = await readReserves(pool);
-  const depositAmount = SEED_AMOUNT / 4n; // depot ancre sur token0
+  const depositAmount = SEED_AMOUNT / 4n; // deposit anchored on token0
 
   await mintAndApproveForAnchoredDeposit(tokens, pool, other, 0n, depositAmount, reservesBefore);
   const mintedBalanceBeforeDeposit = await tokens[tokenIndex].read.balanceOf([other.account.address]);
@@ -256,26 +256,26 @@ async function assertRoundTripNeverExceedsDeposit(tokenIndex: 0 | 1 | 2) {
   const balanceAfterRoundTrip = await tokens[tokenIndex].read.balanceOf([other.account.address]);
   assert.ok(
     balanceAfterRoundTrip <= mintedBalanceBeforeDeposit,
-    `token ${tokenIndex} : solde apres aller-retour=${balanceAfterRoundTrip}, ne devrait jamais depasser le depot initial=${mintedBalanceBeforeDeposit}`,
+    `token ${tokenIndex}: balance after round trip=${balanceAfterRoundTrip}, should never exceed the initial deposit=${mintedBalanceBeforeDeposit}`,
   );
 }
 
 describe("Pool.removeLiquidity", async function () {
 
   // ---------------------------------------------------------------------------
-  // I] removeLiquidity sur pool vierge
+  // I] removeLiquidity on a blank pool
   // ---------------------------------------------------------------------------
 
-  describe("I] removeLiquidity sur pool vierge", function () {
+  describe("I] removeLiquidity on a blank pool", function () {
     describe("A) Reverts", function () {
-      it("totalSupply() vaut 0 sur un pool jamais amorce : NotBootstrapped, garde avant la division", async function () {
-        // Garde explicite sur totalSupply() == 0 dans removeLiquidity :
-        // le seul etat qui produit cette condition est un pool qui n'a
-        // jamais recu de depot (MINIMUM_LIQUIDITY est brulee vers
-        // l'adresse morte au premier depot, donc totalSupply() ne peut
-        // plus retomber a zero une fois le pool amorce). La garde
-        // remplace le panic 0x12 de division par zero qui se declenchait
-        // avant, pour aligner avec les autres chemins d'echec nommes.
+      it("totalSupply() is 0 on a never-seeded pool: NotBootstrapped, guard before the division", async function () {
+        // Explicit guard on totalSupply() == 0 in removeLiquidity:
+        // the only state that produces this condition is a pool that has
+        // never received a deposit (MINIMUM_LIQUIDITY is burned to the
+        // dead address on the first deposit, so totalSupply() can no
+        // longer fall back to zero once the pool is seeded). The guard
+        // replaces the division-by-zero panic 0x12 that used to trigger
+        // before, to align with the other named failure paths.
         const { pool, depositor } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         await viem.assertions.revertWithCustomError(
@@ -288,12 +288,12 @@ describe("Pool.removeLiquidity", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // II] removeLiquidity sur pool amorce
+  // II] removeLiquidity on a seeded pool
   // ---------------------------------------------------------------------------
 
-  describe("II] removeLiquidity sur pool amorce", function () {
-    describe("A) Cas nominal", function () {
-      it("le retirant recoit 10% de chaque reserve sur les trois tokens", async function () {
+  describe("II] removeLiquidity on a seeded pool", function () {
+    describe("A) Nominal case", function () {
+      it("the withdrawer receives 10% of each reserve on the three tokens", async function () {
         const { pool, tokens, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const balancesBefore = await readBalances(tokens, depositor.account.address);
 
@@ -304,14 +304,14 @@ describe("Pool.removeLiquidity", async function () {
         assert.deepEqual(
           received,
           EXPECTED_NOMINAL_AMOUNTS_OUT,
-          `recu=[${received}], attendu=[${EXPECTED_NOMINAL_AMOUNTS_OUT}] (10% de chaque reserve)`,
+          `received=[${received}], expected=[${EXPECTED_NOMINAL_AMOUNTS_OUT}] (10% of each reserve)`,
         );
       });
 
-      it("chaque reserve diminue exactement de ce que le retirant a recu", async function () {
-        // Conservation : on compare deux lectures on-chain (le delta des
-        // reserves et le delta du solde du retirant) sans reimplementer la
-        // formule interne (Pool.sol:125) en TS.
+      it("each reserve decreases by exactly what the withdrawer received", async function () {
+        // Conservation: we compare two on-chain reads (the delta of the
+        // reserves and the delta of the withdrawer's balance) without reimplementing the
+        // internal formula (Pool.sol:125) in TS.
         const { pool, tokens, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const reservesBefore = await readReserves(pool);
         const balancesBefore = await readBalances(tokens, depositor.account.address);
@@ -325,11 +325,11 @@ describe("Pool.removeLiquidity", async function () {
         assert.deepEqual(
           reserveDrop,
           received,
-          `baisse des reserves=[${reserveDrop}], recu par le retirant=[${received}] : ces deux lectures on-chain devraient etre identiques`,
+          `reserve drop=[${reserveDrop}], received by the withdrawer=[${received}]: these two on-chain reads should be identical`,
         );
       });
 
-      it("le solde du pool en chacun des trois tokens diminue des memes montants", async function () {
+      it("the pool's balance in each of the three tokens decreases by the same amounts", async function () {
         const { pool, tokens, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const poolBalancesBefore = await readBalances(tokens, pool.address);
         const depositorBalancesBefore = await readBalances(tokens, depositor.account.address);
@@ -343,11 +343,11 @@ describe("Pool.removeLiquidity", async function () {
         assert.deepEqual(
           poolDrop,
           received,
-          `baisse du solde du pool=[${poolDrop}], recu par le retirant=[${received}] : ces deux lectures on-chain devraient etre identiques`,
+          `drop in the pool's balance=[${poolDrop}], received by the withdrawer=[${received}]: these two on-chain reads should be identical`,
         );
       });
 
-      it("les parts LP du retirant diminuent de _burnedShares", async function () {
+      it("the withdrawer's LP shares decrease by _burnedShares", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const sharesBefore = await pool.read.balanceOf([depositor.account.address]);
 
@@ -358,11 +358,11 @@ describe("Pool.removeLiquidity", async function () {
         assert.equal(
           burned,
           BURN_AMOUNT,
-          `parts brulees=${burned} (avant=${sharesBefore}, apres=${sharesAfter}), attendu ${BURN_AMOUNT}`,
+          `shares burned=${burned} (before=${sharesBefore}, after=${sharesAfter}), expected ${BURN_AMOUNT}`,
         );
       });
 
-      it("totalSupply() diminue de _burnedShares", async function () {
+      it("totalSupply() decreases by _burnedShares", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const supplyBefore = await pool.read.totalSupply();
 
@@ -373,20 +373,20 @@ describe("Pool.removeLiquidity", async function () {
         assert.equal(
           burned,
           BURN_AMOUNT,
-          `totalSupply a diminue de ${burned} (avant=${supplyBefore}, apres=${supplyAfter}), attendu ${BURN_AMOUNT}`,
+          `totalSupply decreased by ${burned} (before=${supplyBefore}, after=${supplyAfter}), expected ${BURN_AMOUNT}`,
         );
       });
 
-      it("la valeur de retour amountsOut vaut les trois montants transferes", async function () {
-        // Route retenue : pool.simulate.removeLiquidity(...) execute un appel
-        // (eth_call) sans envoyer de transaction, et renvoie { result,
-        // request } ; result est la valeur de retour ABI-decodee de la
-        // fonction, exactement ce que produirait le `write` correspondant.
+      it("the amountsOut return value equals the three amounts transferred", async function () {
+        // Chosen route: pool.simulate.removeLiquidity(...) runs a call
+        // (eth_call) without sending a transaction, and returns { result,
+        // request }; result is the ABI-decoded return value of the
+        // function, exactly what the corresponding `write` would produce.
         //
-        // Valeurs posees en dur (calcul a la main) : cachedReserves =
+        // Hard-coded values (hand calculation): cachedReserves =
         // [1e10, 1e10, 1e10], supply = 3e10, _burnedShares = BURN_AMOUNT
-        // (3e9, 10% de supply) => amountsOut[i] = reserves[i] * 3e9 / 3e10
-        // = reserves[i] / 10, soit [1e9, 1e9, 1e9].
+        // (3e9, 10% of supply) => amountsOut[i] = reserves[i] * 3e9 / 3e10
+        // = reserves[i] / 10, i.e. [1e9, 1e9, 1e9].
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
         const { result: amountsOut } = await pool.simulate.removeLiquidity([BURN_AMOUNT, [0n, 0n, 0n]], {
@@ -396,11 +396,11 @@ describe("Pool.removeLiquidity", async function () {
         assert.deepEqual(
           amountsOut,
           EXPECTED_NOMINAL_AMOUNTS_OUT,
-          `amountsOut simule=[${amountsOut}], attendu=[${EXPECTED_NOMINAL_AMOUNTS_OUT}] (calcul a la main en commentaire)`,
+          `simulated amountsOut=[${amountsOut}], expected=[${EXPECTED_NOMINAL_AMOUNTS_OUT}] (hand calculation in comment)`,
         );
       });
 
-      it("l'evenement RemovedLiquidity est emis avec les bons arguments", async function () {
+      it("the RemovedLiquidity event is emitted with the right arguments", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
         await viem.assertions.emitWithArgs(
@@ -411,7 +411,7 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("l'adresse morte conserve ses MINIMUM_LIQUIDITY parts apres un retrait", async function () {
+      it("the dead address keeps its MINIMUM_LIQUIDITY shares after a withdrawal", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
         await pool.write.removeLiquidity([BURN_AMOUNT, [0n, 0n, 0n]], { account: depositor.account });
@@ -420,15 +420,15 @@ describe("Pool.removeLiquidity", async function () {
         assert.equal(
           deadBalance,
           MINIMUM_LIQUIDITY,
-          `solde LP de l'adresse morte=${deadBalance}, attendu ${MINIMUM_LIQUIDITY} (removeLiquidity ne touche qu'au solde du retirant)`,
+          `dead address LP balance=${deadBalance}, expected ${MINIMUM_LIQUIDITY} (removeLiquidity only touches the withdrawer's balance)`,
         );
       });
     });
 
     describe("B) Reverts", function () {
-      it("_burnedShares superieur au solde LP du retirant : ERC20InsufficientBalance", async function () {
-        // L'erreur vient de Pool lui-meme : Pool EST le token LP (il herite
-        // ERC20), _burn revert avec l'erreur ERC20 standard.
+      it("_burnedShares greater than the withdrawer's LP balance: ERC20InsufficientBalance", async function () {
+        // The error comes from Pool itself: Pool IS the LP token (it inherits
+        // ERC20), _burn reverts with the standard ERC20 error.
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const balance = await pool.read.balanceOf([depositor.account.address]);
 
@@ -439,7 +439,7 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("un compte sans aucune part ne peut pas retirer : ERC20InsufficientBalance", async function () {
+      it("an account with no shares at all cannot withdraw: ERC20InsufficientBalance", async function () {
         const { pool, other } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
         await viem.assertions.revertWithCustomError(
@@ -449,7 +449,7 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("_minOut[0] strictement superieur au montant sortant : BadSlippage", async function () {
+      it("_minOut[0] strictly greater than the outgoing amount: BadSlippage", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const tooHighMinOut = EXPECTED_NOMINAL_AMOUNTS_OUT[0] + 1n;
 
@@ -460,10 +460,10 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("_minOut[1] strictement superieur au montant sortant : BadSlippage", async function () {
-        // Le require vit dans la boucle (Pool.sol:124-127) : l'indice 1
-        // n'est atteint qu'apres que l'indice 0 a deja passe son propre
-        // require, donc _minOut[0] doit rester satisfaisable ici.
+      it("_minOut[1] strictly greater than the outgoing amount: BadSlippage", async function () {
+        // The require lives in the loop (Pool.sol:124-127): index 1
+        // is reached only after index 0 has already passed its own
+        // require, so _minOut[0] must remain satisfiable here.
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const tooHighMinOut = EXPECTED_NOMINAL_AMOUNTS_OUT[1] + 1n;
 
@@ -474,7 +474,7 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("_minOut[2] strictement superieur au montant sortant : BadSlippage", async function () {
+      it("_minOut[2] strictly greater than the outgoing amount: BadSlippage", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const tooHighMinOut = EXPECTED_NOMINAL_AMOUNTS_OUT[2] + 1n;
 
@@ -485,13 +485,13 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("retrait trop grand ET _minOut trop exigeant : BadSlippage avant ERC20InsufficientBalance", async function () {
-        // La boucle de slippage (Pool.sol:124-127) s'execute entierement
-        // avant le _burn (Pool.sol:129) : un appel qui viole les deux gardes
-        // doit echouer par BadSlippage, jamais par ERC20InsufficientBalance.
-        // UINT72_MAX en _minOut[0] est impossible a satisfaire quel que soit
-        // _burnedShares, puisque les reserves sont des uint72 : amountsOut[0]
-        // ne peut jamais l'atteindre.
+      it("withdrawal too large AND _minOut too demanding: BadSlippage before ERC20InsufficientBalance", async function () {
+        // The slippage loop (Pool.sol:124-127) runs entirely
+        // before the _burn (Pool.sol:129): a call that violates both guards
+        // must fail with BadSlippage, never with ERC20InsufficientBalance.
+        // UINT72_MAX as _minOut[0] is impossible to satisfy whatever
+        // _burnedShares is, since the reserves are uint72: amountsOut[0]
+        // can never reach it.
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const balance = await pool.read.balanceOf([depositor.account.address]);
 
@@ -502,28 +502,28 @@ describe("Pool.removeLiquidity", async function () {
         );
       });
 
-      it("_burnedShares superieur au totalSupply : panic 0x11, le decrement des reserves sous-flow avant le _burn", async function () {
-        // La boucle de decrement des reserves (Pool.sol:124-127) s'execute
-        // avant le _burn (Pool.sol:129). Si _burnedShares depasse
+      it("_burnedShares greater than totalSupply: panic 0x11, the reserve decrement underflows before the _burn", async function () {
+        // The reserve decrement loop (Pool.sol:124-127) runs
+        // before the _burn (Pool.sol:129). If _burnedShares exceeds
         // totalSupply(), amountsOut[i] = reserves[i] * _burnedShares / supply
-        // depasse reserves[i] lui-meme, et reserves[i] -= uint72(amountsOut[i])
-        // sous-flow avant que _burn n'ait la moindre chance de lever
-        // ERC20InsufficientBalance. L'appel echoue donc par un panic
-        // arithmetique (0x11), pas par l'erreur ERC-20 qu'on attendrait
-        // intuitivement d'un solde insuffisant.
-        // Calcul a la main : reserves = [1e10, 1e10, 1e10], supply = 3e10,
+        // exceeds reserves[i] itself, and reserves[i] -= uint72(amountsOut[i])
+        // underflows before _burn has any chance to raise
+        // ERC20InsufficientBalance. The call therefore fails with an arithmetic
+        // panic (0x11), not with the ERC-20 error one would
+        // intuitively expect from an insufficient balance.
+        // Hand calculation: reserves = [1e10, 1e10, 1e10], supply = 3e10,
         // burned = 2 * supply = 6e10
-        //   amountsOut[0] = 1e10 * 6e10 / 3e10 = 2e10, superieur a
-        //   reserves[0] = 1e10 : le decrement sous-flow des le premier indice.
+        //   amountsOut[0] = 1e10 * 6e10 / 3e10 = 2e10, greater than
+        //   reserves[0] = 1e10: the decrement underflows from the first index.
         //
-        // Pourquoi les deux tests voisins ne l'atteignent pas : le test
-        // "_burnedShares superieur au solde LP" (II.B, ci-dessus) utilise
-        // `balance + 1n`, qui reste strictement sous totalSupply() (le
-        // depositor ne detient jamais la totalite de l'offre, l'adresse
-        // morte en garde MINIMUM_LIQUIDITY) ; et bruler exactement
-        // totalSupply() (II.C.3, "personne ne peut bruler...") donne
-        // amountsOut[i] == reserves[i], un decrement a zero sans sous-flow,
-        // qui echoue donc par ERC20InsufficientBalance au _burn suivant.
+        // Why the two neighboring tests do not reach it: the test
+        // "_burnedShares greater than the LP balance" (II.B, above) uses
+        // `balance + 1n`, which stays strictly below totalSupply() (the
+        // depositor never holds the whole supply, the dead
+        // address keeps MINIMUM_LIQUIDITY of it); and burning exactly
+        // totalSupply() (II.C.3, "nobody can burn...") gives
+        // amountsOut[i] == reserves[i], a decrement to zero without underflow,
+        // which therefore fails with ERC20InsufficientBalance at the following _burn.
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
         const totalSupply = await pool.read.totalSupply();
         const burned = 2n * totalSupply;
@@ -535,18 +535,18 @@ describe("Pool.removeLiquidity", async function () {
       });
     });
 
-    describe("C) Cas limites", function () {
-      it("_minOut exactement egal aux montants sortants est accepte", async function () {
+    describe("C) Edge cases", function () {
+      it("_minOut exactly equal to the outgoing amounts is accepted", async function () {
         const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
         await assert.doesNotReject(
           pool.write.removeLiquidity([BURN_AMOUNT, EXPECTED_NOMINAL_AMOUNTS_OUT], { account: depositor.account }),
-          "un _minOut egal aux montants sortants ne devrait pas revert",
+          "a _minOut equal to the outgoing amounts should not revert",
         );
       });
 
       describe("1) _burnedShares == 0", function () {
-        it("ne transfere aucun token (soldes du retirant inchanges)", async function () {
+        it("transfers no token (withdrawer's balances unchanged)", async function () {
           const { pool, tokens, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const balancesBefore = await readBalances(tokens, depositor.account.address);
 
@@ -556,11 +556,11 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             balancesAfter,
             balancesBefore,
-            `les soldes du retirant ne devraient pas varier : avant=[${balancesBefore}], apres=[${balancesAfter}]`,
+            `the withdrawer's balances should not change: before=[${balancesBefore}], after=[${balancesAfter}]`,
           );
         });
 
-        it("laisse les trois reserves inchangees", async function () {
+        it("leaves the three reserves unchanged", async function () {
           const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const reservesBefore = await readReserves(pool);
 
@@ -570,11 +570,11 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             reservesAfter,
             reservesBefore,
-            `les reserves ne devraient pas varier : avant=[${reservesBefore}], apres=[${reservesAfter}]`,
+            `the reserves should not change: before=[${reservesBefore}], after=[${reservesAfter}]`,
           );
         });
 
-        it("laisse totalSupply() inchange", async function () {
+        it("leaves totalSupply() unchanged", async function () {
           const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const supplyBefore = await pool.read.totalSupply();
 
@@ -584,11 +584,11 @@ describe("Pool.removeLiquidity", async function () {
           assert.equal(
             supplyAfter,
             supplyBefore,
-            `totalSupply ne devrait pas varier : avant=${supplyBefore}, apres=${supplyAfter}`,
+            `totalSupply should not change: before=${supplyBefore}, after=${supplyAfter}`,
           );
         });
 
-        it("emet quand meme RemovedLiquidity, avec trois montants nuls", async function () {
+        it("still emits RemovedLiquidity, with three zero amounts", async function () {
           const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
           await viem.assertions.emitWithArgs(
@@ -600,16 +600,16 @@ describe("Pool.removeLiquidity", async function () {
         });
       });
 
-      describe("2) Arrondi entier, toujours en faveur du pool", function () {
-        it("bruler 1 seule part ne rend aucun token", async function () {
-          // C'est la rounding rule du projet : ce que le pool verse est
-          // toujours tronque vers le bas (division entiere Solidity), la
-          // valeur residuelle reste acquise aux autres LP plutot que d'etre
-          // arrondie au benefice du retirant.
-          // Calcul a la main : reserves[i] * _burnedShares / supply, avec
-          // reserves = [1e10, 1e10, 1e10] et supply = 3e10 :
-          //   chaque jambe : 1e10 * 1 / 3e10 = 0,333... -> 0
-          // Les trois tronquent a 0.
+      describe("2) Integer rounding, always in favor of the pool", function () {
+        it("burning a single share returns no token", async function () {
+          // This is the project's rounding rule: what the pool pays out is
+          // always truncated downward (Solidity integer division), the
+          // residual value stays with the other LPs rather than being
+          // rounded to the withdrawer's benefit.
+          // Hand calculation: reserves[i] * _burnedShares / supply, with
+          // reserves = [1e10, 1e10, 1e10] and supply = 3e10:
+          //   each leg: 1e10 * 1 / 3e10 = 0.333... -> 0
+          // All three truncate to 0.
           const { pool, tokens, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const balancesBefore = await readBalances(tokens, depositor.account.address);
 
@@ -619,11 +619,11 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             balancesAfter,
             balancesBefore,
-            `bruler 1 part ne devrait rendre aucun token : avant=[${balancesBefore}], apres=[${balancesAfter}]`,
+            `burning 1 share should return no token: before=[${balancesBefore}], after=[${balancesAfter}]`,
           );
         });
 
-        it("la part brulee disparait quand meme du totalSupply", async function () {
+        it("the burned share still disappears from totalSupply", async function () {
           const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const supplyBefore = await pool.read.totalSupply();
 
@@ -634,24 +634,24 @@ describe("Pool.removeLiquidity", async function () {
           assert.equal(
             burned,
             1n,
-            `le retirant paie 1 part et ne recoit rien en retour : totalSupply devrait quand meme baisser de 1 (avant=${supplyBefore}, apres=${supplyAfter})`,
+            `the withdrawer pays 1 share and receives nothing in return: totalSupply should still drop by 1 (before=${supplyBefore}, after=${supplyAfter})`,
           );
         });
       });
 
-      describe("3) Retrait total et propriete des parts", function () {
-        it("retirer la totalite de ses parts laisse un residu non nul dans chaque reserve", async function () {
-          // C'est la protection anti-inflation du premier depot, observable
-          // ici : le pool ne se vide jamais completement, meme quand son
-          // unique detenteur de parts "libres" (hors adresse morte) retire
-          // tout ce qu'il possede.
-          // Calcul a la main : reserves = [1e10, 1e10, 1e10], totalSupply = 3e10
+      describe("3) Full withdrawal and share ownership", function () {
+        it("withdrawing all of one's shares leaves a non-zero residue in each reserve", async function () {
+          // This is the first-depositor anti-inflation protection, observable
+          // here: the pool never empties completely, even when its
+          // sole holder of "free" shares (outside the dead address) withdraws
+          // everything they own.
+          // Hand calculation: reserves = [1e10, 1e10, 1e10], totalSupply = 3e10
           //   burned = totalSupply - MINIMUM_LIQUIDITY
           //          = 30 000 000 000 - 1000 = 29 999 999 000
           //   amountsOut[i] = reserves[i] * burned / totalSupply
-          //     chaque jambe : 1e10 * 29 999 999 000 / 3e10 = 9 999 999 666 (tronque)
-          //   residu[i] = reserves[i] - amountsOut[i]
-          //     chaque jambe : 1e10 - 9 999 999 666 = 334
+          //     each leg: 1e10 * 29 999 999 000 / 3e10 = 9 999 999 666 (truncated)
+          //   residue[i] = reserves[i] - amountsOut[i]
+          //     each leg: 1e10 - 9 999 999 666 = 334
           const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const fullBalance = await pool.read.balanceOf([depositor.account.address]);
 
@@ -662,16 +662,16 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             reservesAfter,
             expectedResidual,
-            `reserves apres retrait total du solde libre=[${reservesAfter}], attendu=[${expectedResidual}] (calcul a la main en commentaire)`,
+            `reserves after full withdrawal of the free balance=[${reservesAfter}], expected=[${expectedResidual}] (hand calculation in comment)`,
           );
         });
 
-        it("personne ne peut bruler les parts detenues par l'adresse morte", async function () {
-          // L'adresse morte n'a pas de cle : ces MINIMUM_LIQUIDITY parts sont
-          // perdues par construction. Aucun compte ne possede a lui seul
-          // totalSupply() (le depositor en detient totalSupply() -
-          // MINIMUM_LIQUIDITY au maximum), donc tenter de bruler la totalite
-          // de l'offre echoue par un manque de solde ordinaire.
+        it("nobody can burn the shares held by the dead address", async function () {
+          // The dead address has no key: these MINIMUM_LIQUIDITY shares are
+          // lost by construction. No account holds totalSupply() on its
+          // own (the depositor holds at most totalSupply() -
+          // MINIMUM_LIQUIDITY), so trying to burn the whole
+          // supply fails with an ordinary insufficient-balance error.
           const { pool, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           const totalSupply = await pool.read.totalSupply();
 
@@ -682,15 +682,15 @@ describe("Pool.removeLiquidity", async function () {
           );
         });
 
-        it("un porteur ayant recu ses parts par simple transfer ERC-20 peut retirer", async function () {
-          // Le token LP est une part transferable ordinaire : removeLiquidity
-          // n'a aucun controle d'acces, il verifie uniquement le solde LP de
-          // msg.sender au moment de l'appel, peu importe comment ce solde a
-          // ete obtenu (mint via addLiquidity, ou simple transfer).
+        it("a holder who received their shares by a plain ERC-20 transfer can withdraw", async function () {
+          // The LP token is an ordinary transferable share: removeLiquidity
+          // has no access control, it only checks the LP balance of
+          // msg.sender at the time of the call, no matter how that balance
+          // was obtained (mint via addLiquidity, or plain transfer).
           //
-          // Assertion sur ce qu'il recoit reellement, pas seulement sur
-          // l'absence de revert : `other` brule BURN_AMOUNT sur le pool
-          // amorce, donc les memes montants qu'au cas nominal (II.A).
+          // Assertion on what they actually receive, not merely on
+          // the absence of a revert: `other` burns BURN_AMOUNT on the seeded
+          // pool, hence the same amounts as in the nominal case (II.A).
           const { pool, tokens, depositor, other } = await networkHelpers.loadFixture(deploySeededPoolFixture);
           await pool.write.transfer([other.account.address, BURN_AMOUNT], { account: depositor.account });
           const balancesBefore = await readBalances(tokens, other.account.address);
@@ -702,25 +702,25 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             received,
             EXPECTED_NOMINAL_AMOUNTS_OUT,
-            `recu par le porteur transfere=[${received}], attendu=[${EXPECTED_NOMINAL_AMOUNTS_OUT}] (memes montants qu'au cas nominal, meme _burnedShares)`,
+            `received by the transferee holder=[${received}], expected=[${EXPECTED_NOMINAL_AMOUNTS_OUT}] (same amounts as in the nominal case, same _burnedShares)`,
           );
         });
       });
 
-      describe("4) Retraits successifs", function () {
-        it("deux retraits successifs de la meme quantite de parts rendent exactement les memes montants", async function () {
-          // C'est le rapport reserves[i] / totalSupply qui est invariant sous
-          // un retrait : les deux baissent de la meme fraction (celle que
-          // representent les parts brulees dans l'offre totale), donc la
-          // valeur d'une part ne bouge pas. Un retrait ne dilue ni n'enrichit
-          // les porteurs restants ; deux retraits identiques doivent donc
-          // rendre exactement les memes montants.
-          // Calcul a la main : reserves = [1e10, 1e10, 1e10], supply = 3e10.
-          //   1er retrait (BURN_AMOUNT = 3e9) :
+      describe("4) Successive withdrawals", function () {
+        it("two successive withdrawals of the same number of shares return exactly the same amounts", async function () {
+          // It is the ratio reserves[i] / totalSupply that is invariant under
+          // a withdrawal: both drop by the same fraction (the one
+          // the burned shares represent in the total supply), so the
+          // value of a share does not move. A withdrawal neither dilutes nor enriches
+          // the remaining holders; two identical withdrawals must therefore
+          // return exactly the same amounts.
+          // Hand calculation: reserves = [1e10, 1e10, 1e10], supply = 3e10.
+          //   1st withdrawal (BURN_AMOUNT = 3e9):
           //     amountsOut = [1e10 * 3e9/3e10, ...] = [1e9, 1e9, 1e9]
-          //   apres : reserves = [9e9, 9e9, 9e9], supply = 2,7e10
-          //   2e retrait : amountsOut[i] = reserves[i] * 3e9 / 2,7e10 = reserves[i] / 9
-          //              = [1e9, 1e9, 1e9] (identique)
+          //   after: reserves = [9e9, 9e9, 9e9], supply = 2.7e10
+          //   2nd withdrawal: amountsOut[i] = reserves[i] * 3e9 / 2.7e10 = reserves[i] / 9
+          //              = [1e9, 1e9, 1e9] (identical)
           const { pool, tokens, depositor } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
           const balancesBeforeFirst = await readBalances(tokens, depositor.account.address);
@@ -732,24 +732,24 @@ describe("Pool.removeLiquidity", async function () {
           const balancesAfterSecond = await readBalances(tokens, depositor.account.address);
           const receivedSecond = balancesAfterFirst.map((before, i) => balancesAfterSecond[i] - before);
 
-          // On compare le second retrait a la constante du cas nominal plutot
-          // qu'au premier retrait : comparer les deux retraits entre eux
-          // passerait aussi bien si les deux rendaient zero, alors que la
-          // constante epingle en plus la valeur attendue. Le message reporte
-          // quand meme les deux triplets, c'est leur egalite qui est la
-          // propriete testee.
+          // We compare the second withdrawal to the nominal-case constant rather than
+          // to the first withdrawal: comparing the two withdrawals with each other
+          // would pass just as well if both returned zero, whereas the
+          // constant also pins down the expected value. The message still reports
+          // both triplets, since their equality is the property
+          // under test.
           assert.deepEqual(
             receivedSecond,
             EXPECTED_NOMINAL_AMOUNTS_OUT,
-            `2e retrait=[${receivedSecond}], 1er retrait=[${receivedFirst}] : deux retraits de la meme quantite de parts devraient rendre exactement les memes montants, ici [${EXPECTED_NOMINAL_AMOUNTS_OUT}]`,
+            `2nd withdrawal=[${receivedSecond}], 1st withdrawal=[${receivedFirst}]: two withdrawals of the same number of shares should return exactly the same amounts, here [${EXPECTED_NOMINAL_AMOUNTS_OUT}]`,
           );
         });
       });
     });
 
-    describe("D) Pool desequilibre", function () {
-      describe("1) Composition et proportionnalite", function () {
-        it("un retrait de 10% du totalSupply rend 10% de chaque reserve", async function () {
+    describe("D) Imbalanced pool", function () {
+      describe("1) Composition and proportionality", function () {
+        it("a withdrawal of 10% of totalSupply returns 10% of each reserve", async function () {
           const { pool, tokens, depositor } = await networkHelpers.loadFixture(deployImbalancedPoolFixture);
           const supplyBefore = await pool.read.totalSupply();
           const balancesBefore = await readBalances(tokens, depositor.account.address);
@@ -762,16 +762,16 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             received,
             [12_500_000_000n, 10_000_000_000n, 8_000_000_000n],
-            `recu=[${received}], attendu 10% des reserves [1250e8, 1000e8, 800e8]`,
+            `received=[${received}], expected 10% of the reserves [1250e8, 1000e8, 800e8]`,
           );
         });
 
-        it("un retrait ne modifie pas la composition du pool", async function () {
-          // Propriete d'AMM independante de la formule interne : retirer 10%
-          // du totalSupply doit faire baisser chaque reserve d'exactement
-          // 10%, donc laisser le rapport entre les trois reserves inchange.
-          // On compare deux lectures on-chain (reserves avant et apres),
-          // sans reimplementer Pool.sol:125.
+        it("a withdrawal does not change the pool's composition", async function () {
+          // AMM property independent of the internal formula: withdrawing 10%
+          // of totalSupply must lower each reserve by exactly
+          // 10%, hence leave the ratio between the three reserves unchanged.
+          // We compare two on-chain reads (reserves before and after),
+          // without reimplementing Pool.sol:125.
           const { pool, depositor } = await networkHelpers.loadFixture(deployImbalancedPoolFixture);
           const supplyBefore = await pool.read.totalSupply();
           const reservesBefore = await readReserves(pool);
@@ -784,11 +784,11 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             reservesAfter,
             expectedReservesAfter,
-            `composition modifiee par le retrait : avant=[${reservesBefore}], apres=[${reservesAfter}], attendu=[${expectedReservesAfter}]`,
+            `composition changed by the withdrawal: before=[${reservesBefore}], after=[${reservesAfter}], expected=[${expectedReservesAfter}]`,
           );
         });
 
-        it("un retrait rend strictement plus du token abondant que du token rare", async function () {
+        it("a withdrawal returns strictly more of the abundant token than of the scarce one", async function () {
           const { pool, tokens, depositor } = await networkHelpers.loadFixture(deployImbalancedPoolFixture);
           const supplyBefore = await pool.read.totalSupply();
           const balancesBefore = await readBalances(tokens, depositor.account.address);
@@ -797,25 +797,25 @@ describe("Pool.removeLiquidity", async function () {
           await pool.write.removeLiquidity([burnedShares, [0n, 0n, 0n]], { account: depositor.account });
 
           const balancesAfter = await readBalances(tokens, depositor.account.address);
-          const receivedAbundant = balancesAfter[0] - balancesBefore[0]; // token0 = actif abondant (1250e8)
-          const receivedRare = balancesAfter[2] - balancesBefore[2]; // token2 = actif rare (800e8)
+          const receivedAbundant = balancesAfter[0] - balancesBefore[0]; // token0 = abundant asset (1250e8)
+          const receivedRare = balancesAfter[2] - balancesBefore[2]; // token2 = scarce asset (800e8)
           assert.ok(
             receivedAbundant > receivedRare,
-            `token abondant devrait rendre plus : abondant=${receivedAbundant}, rare=${receivedRare}`,
+            `abundant token should return more: abundant=${receivedAbundant}, scarce=${receivedRare}`,
           );
         });
       });
 
-      describe("2) Consequence chiffree du desequilibre (calcul a la main)", function () {
-        it("bruler 7 000 000 003 parts rend trois montants tronques vers le bas", async function () {
+      describe("2) Quantified consequence of the imbalance (hand calculation)", function () {
+        it("burning 7,000,000,003 shares returns three amounts truncated downward", async function () {
           // reserves = [1250e8, 1000e8, 800e8] (cf. fixture)
-          // totalSupply = 300 000 000 000 (= 3 * seedAmount, fixe depuis
-          // l'amorcage : le swap qui desequilibre la fixture ne mint ni ne
-          // brule aucune part LP)
+          // totalSupply = 300 000 000 000 (= 3 * seedAmount, fixed since
+          // the seeding: the swap that imbalances the fixture mints and burns
+          // no LP share)
           // amountsOut[i] = reserves[i] * 7 000 000 003 / 300 000 000 000
-          //   token0 : 125 000 000 000 * 7 000 000 003 / 300 000 000 000 = 2 916 666 667 (tronque)
-          //   token1 : 100 000 000 000 * 7 000 000 003 / 300 000 000 000 = 2 333 333 334 (tronque)
-          //   token2 :  80 000 000 000 * 7 000 000 003 / 300 000 000 000 = 1 866 666 667 (tronque)
+          //   token0 : 125 000 000 000 * 7 000 000 003 / 300 000 000 000 = 2 916 666 667 (truncated)
+          //   token1 : 100 000 000 000 * 7 000 000 003 / 300 000 000 000 = 2 333 333 334 (truncated)
+          //   token2 :  80 000 000 000 * 7 000 000 003 / 300 000 000 000 = 1 866 666 667 (truncated)
           const { pool, tokens, depositor } = await networkHelpers.loadFixture(deployImbalancedPoolFixture);
           const balancesBefore = await readBalances(tokens, depositor.account.address);
           const burnedShares = 7_000_000_003n;
@@ -827,14 +827,14 @@ describe("Pool.removeLiquidity", async function () {
           assert.deepEqual(
             received,
             [2_916_666_667n, 2_333_333_334n, 1_866_666_667n],
-            `recu=[${received}], attendu=[2916666667n, 2333333334n, 1866666667n] (calcul a la main en commentaire)`,
+            `received=[${received}], expected=[2916666667n, 2333333334n, 1866666667n] (hand calculation in comment)`,
           );
         });
       });
 
-      describe("3) Evenement avec des montants distincts", function () {
-        it("RemovedLiquidity porte trois amountsOut distincts sur un pool desequilibre", async function () {
-          // Memes valeurs que le test hardcode ci-dessus.
+      describe("3) Event with distinct amounts", function () {
+        it("RemovedLiquidity carries three distinct amountsOut on an imbalanced pool", async function () {
+          // Same values as the hard-coded test above.
           const { pool, depositor } = await networkHelpers.loadFixture(deployImbalancedPoolFixture);
           const burnedShares = 7_000_000_003n;
 
@@ -850,36 +850,36 @@ describe("Pool.removeLiquidity", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // III] Proprietes de conservation
+  // III] Conservation properties
   // ---------------------------------------------------------------------------
 
-  describe("III] Proprietes de conservation", function () {
-    describe("A) Aller-retour addLiquidity puis removeLiquidity", function () {
-      it("token0 : ne recupere jamais plus que ce qui a ete depose", async function () {
+  describe("III] Conservation properties", function () {
+    describe("A) Round trip addLiquidity then removeLiquidity", function () {
+      it("token0: never recovers more than what was deposited", async function () {
         await assertRoundTripNeverExceedsDeposit(0);
       });
 
-      it("token1 : ne recupere jamais plus que ce qui a ete depose", async function () {
+      it("token1: never recovers more than what was deposited", async function () {
         await assertRoundTripNeverExceedsDeposit(1);
       });
 
-      it("token2 : ne recupere jamais plus que ce qui a ete depose", async function () {
+      it("token2: never recovers more than what was deposited", async function () {
         await assertRoundTripNeverExceedsDeposit(2);
       });
     });
 
-    describe("B) Les frais reviennent aux LP", function () {
-      it("apres un aller-retour de swaps d'un tiers, le depositor retire plus que son depot initial", async function () {
-        // En v1 les trois BTC enveloppes sont traites 1:1 (aucune conversion
-        // de prix entre wBTC/cbBTC/lBTC dans le contrat) : c'est une
-        // hypothese assumee du projet, qui rend la somme des trois montants
-        // comparable a un total de BTC, et donc comparable au total depose.
+    describe("B) Fees go back to the LPs", function () {
+      it("after a round trip of swaps of one third, the depositor withdraws more than their initial deposit", async function () {
+        // In v1 the three wrapped BTCs are treated 1:1 (no price conversion
+        // between wBTC/cbBTC/lBTC in the contract): this is an
+        // assumption the project makes, which makes the sum of the three amounts
+        // comparable to a BTC total, and therefore comparable to the total deposited.
         const { pool, tokens, depositor, other } = await networkHelpers.loadFixture(deploySeededPoolFixture);
 
-        // `other` fait un aller-retour de swaps (token0 -> token1 puis
-        // token1 -> token0). feeNum = 5 (0.5%) sur chaque swap : la portion
-        // non convertie du montant en entree (voir Pool.sol:139-140) reste
-        // dans les reserves, au benefice des LP.
+        // `other` does a round trip of swaps (token0 -> token1 then
+        // token1 -> token0). feeNum = 5 (0.5%) on each swap: the unconverted
+        // portion of the input amount (see Pool.sol:139-140) stays
+        // in the reserves, to the LPs' benefit.
         const swapAmount = SEED_AMOUNT / 10n;
         await tokens[0].write.mint([other.account.address, swapAmount]);
         await tokens[0].write.approve([pool.address, swapAmount], { account: other.account });
@@ -889,11 +889,11 @@ describe("Pool.removeLiquidity", async function () {
         await tokens[1].write.approve([pool.address, otherToken1Balance], { account: other.account });
         await pool.write.swap([1n, otherToken1Balance, 0n, 0n], { account: other.account });
 
-        // `depositor` retire tout son solde libre. Il ne peut pas recuperer
-        // la fraction detenue par l'adresse morte (MINIMUM_LIQUIDITY), donc
-        // la comparaison porte sur le delta de son solde autour de CET appel
-        // uniquement (pas son solde absolu, qui inclut encore la marge
-        // "headroom" mintee par la fixture et jamais depensee).
+        // `depositor` withdraws their entire free balance. They cannot recover
+        // the fraction held by the dead address (MINIMUM_LIQUIDITY), so
+        // the comparison is on the delta of their balance around THAT call
+        // only (not their absolute balance, which still includes the
+        // "headroom" margin minted by the fixture and never spent).
         const depositorShares = await pool.read.balanceOf([depositor.account.address]);
         const balancesBeforeWithdraw = await readBalances(tokens, depositor.account.address);
 
@@ -902,12 +902,12 @@ describe("Pool.removeLiquidity", async function () {
         const balancesAfterWithdraw = await readBalances(tokens, depositor.account.address);
         const received = balancesBeforeWithdraw.map((before, i) => balancesAfterWithdraw[i] - before);
         const totalReceived = received[0] + received[1] + received[2];
-        // Somme des trois jambes deposees a l'amorcage (montants egaux) :
+        // Sum of the three legs deposited at seeding (equal amounts):
         // 3 * SEED_AMOUNT.
         const totalDeposited = 3n * SEED_AMOUNT;
         assert.ok(
           totalReceived > totalDeposited,
-          `total recu=${totalReceived} (somme des 3 tokens), devrait depasser le total depose=${totalDeposited} grace aux frais accumules par l'aller-retour de swaps`,
+          `total received=${totalReceived} (sum of the 3 tokens), should exceed the total deposited=${totalDeposited} thanks to the fees accumulated by the round trip of swaps`,
         );
       });
     });

@@ -1,34 +1,34 @@
-// Suite fonctionnelle TypeScript pour le constructeur de Pool.
+// Functional TypeScript suite for the Pool constructor.
 //
-// Pourquoi un fichier a part plutot qu'un describe greffe sur l'une des
-// quatre suites existantes : le constructeur n'appartient a aucune des
-// fonctions qu'elles testent. Il fige les immuables que TOUTES lisent
-// ensuite (les trois adresses de jetons, la fenetre d'epoque, la bande de
-// frais, la tresorerie, l'owner) et pose l'etat mutable de depart (feeNum).
-// Loge dans Pool.addLiquidity.test.ts, comme il l'etait jusqu'ici sous un
-// "0] Constructeur" a un seul cas, il se lisait comme une dependance
-// d'addLiquidity, ce qu'il n'est pas.
+// Why a separate file rather than a describe grafted onto one of the
+// four existing suites: the constructor belongs to none of the
+// functions they test. It freezes the immutables that ALL of them then read
+// (the three token addresses, the epoch window, the fee
+// band, the treasury, the owner) and sets the initial mutable state (feeNum).
+// Housed in Pool.addLiquidity.test.ts, as it had been until now under a
+// single-case "0] Constructor", it read as a dependency
+// of addLiquidity, which it is not.
 //
-// Pourquoi TypeScript/viem plutot que Solidity ici : ce que cette suite
-// interroge est le DEPLOIEMENT lui-meme, c'est-a-dire la transaction que
-// l'equipe enverra en production et que le front lira ensuite par ses
-// getters publics. Un test Solidity deploie le pool depuis un contrat de
-// test, avec ses propres arguments figes dans PoolTestBase.sol ; un test
-// TypeScript reproduit le parcours reel, huit arguments passes a travers
-// l'ABI generee, puis relus un a un par les memes getters que le front
-// appelle. Les deux chemins de revert du constructeur ne sont d'ailleurs
-// atteignables que la : une fois PoolTestBase.sol deploye, ils sont derriere
-// nous.
+// Why TypeScript/viem rather than Solidity here: what this suite
+// questions is the DEPLOYMENT itself, that is, the transaction that
+// the team will send in production and that the front will then read through its
+// public getters. A Solidity test deploys the pool from a test
+// contract, with its own arguments frozen in PoolTestBase.sol; a
+// TypeScript test reproduces the real journey, eight arguments passed through
+// the generated ABI, then read back one by one by the same getters that the front
+// calls. The two constructor revert paths are, besides, only
+// reachable there: once PoolTestBase.sol is deployed, they are behind
+// us.
 //
-// Perimetre : on teste ce que Pool.sol DECIDE. Ownable(_owner) reverte sur
-// l'adresse nulle avec OwnableInvalidOwner, mais c'est OZ qui le decide, pas
-// une ligne de Pool.sol ; ce cas est donc absent, comme le sont les noms
-// ERC-20 ("MerionLP" / "MRNLP"), poses en dur dans l'entete du constructeur
-// et sans argument a verifier.
+// Scope: we test what Pool.sol DECIDES. Ownable(_owner) reverts on
+// the zero address with OwnableInvalidOwner, but it is OZ that decides that, not
+// a line of Pool.sol; this case is therefore absent, as are the ERC-20
+// names ("MerionLP" / "MRNLP"), hard-coded in the constructor header
+// and with no argument to check.
 //
-// Voir test/README.md pour la demarche complete, la liste des cas limites
-// groupee par fonction, et pourquoi les fixtures ci-dessous sont dupliquees
-// depuis les quatre autres fichiers plutot que partagees.
+// See test/README.md for the full approach, the list of edge cases
+// grouped by function, and why the fixtures below are duplicated
+// from the four other files rather than shared.
 
 import { artifacts, network } from "hardhat";
 import { describe, it } from "node:test";
@@ -37,77 +37,77 @@ import { decodeErrorResult, type Abi } from "viem";
 
 const { viem, networkHelpers } = await network.create();
 
-// L'ABI de Pool, lue depuis l'artefact de compilation. Elle sert a decoder la
-// donnee de revert d'un DEPLOIEMENT, que viem ne decode pas lui-meme (voir le
-// helper plus bas) : il faut donc une ABI sous la main sans avoir a deployer
-// au prealable un pool valide dont on n'aurait besoin que pour ca.
+// The Pool ABI, read from the compilation artifact. It serves to decode the
+// revert data of a DEPLOYMENT, which viem does not decode itself (see the
+// helper below): an ABI is therefore needed at hand without having to deploy
+// beforehand a valid pool that would be needed only for that.
 const POOL_ABI = (await artifacts.readArtifact("Pool")).abi as Abi;
 
 // ---------------------------------------------------------------------------
-// Constantes du contrat (dupliquees ici en dur : Pool.sol est fige pour cette
-// tache, on ne lit pas ces valeurs depuis le contrat).
+// Contract constants (duplicated here by hand: Pool.sol is frozen for this
+// task, so these values are not read from the contract).
 // ---------------------------------------------------------------------------
 
 const MAX_FEE_NUM = 50n; // Pool.sol:24
 const UNBALANCE_FACTOR = 2n; // Pool.sol:27
 
-// Valeurs de deploiement, celles que porte le reste de la suite.
+// Deployment values, the ones carried by the rest of the suite.
 const DEFAULT_FEE_NUM = 5n; // _nominalFeeNum
-const MIN_FEE_NUM = 1n; // _minFeeNum, cf. PoolTestBase.sol
-const EPOCH_DURATION = 14400n; // 4h, cf. build-auction.md 5.0 bis
-const PRIORITY_WINDOW = 12n; // cf. build-auction.md 5.0 bis
+const MIN_FEE_NUM = 1n; // _minFeeNum, see PoolTestBase.sol
+const EPOCH_DURATION = 14400n; // 4h, see build-auction.md 5.0 bis
+const PRIORITY_WINDOW = 12n; // see build-auction.md 5.0 bis
 
-// Frontiere des deux gardes du constructeur (Pool.sol:70-71). Les deux
-// bornent le frais EFFECTIF, pas le frais de base : la surcharge de
-// desequilibre multiplie la base par UNBALANCE_FACTOR, donc la condition
-// s'ecrit `base * UNBALANCE_FACTOR <= MAX_FEE_NUM`. Calcul a la main :
-//   MAX_FEE_NUM / UNBALANCE_FACTOR = 50 / 2 = 25   -> derniere base acceptee
-//   26 * 2 = 52 > 50                               -> premiere base refusee
-// La frontiere est donc la meme pour les deux arguments, _minFeeNum comme
-// _nominalFeeNum, les deux require etant litteralement la meme inegalite.
+// Boundary of the two constructor guards (Pool.sol:70-71). Both
+// bound the EFFECTIVE fee, not the base fee: the imbalance
+// override multiplies the base by UNBALANCE_FACTOR, so the condition
+// reads `base * UNBALANCE_FACTOR <= MAX_FEE_NUM`. Hand calculation:
+//   MAX_FEE_NUM / UNBALANCE_FACTOR = 50 / 2 = 25   -> last base accepted
+//   26 * 2 = 52 > 50                               -> first base rejected
+// The boundary is therefore the same for both arguments, _minFeeNum as
+// _nominalFeeNum, the two requires being literally the same inequality.
 const MAX_BASE_FEE_NUM = MAX_FEE_NUM / UNBALANCE_FACTOR; // 25
 const ABOVE_MAX_BASE_FEE_NUM = MAX_BASE_FEE_NUM + 1n; // 26
 
 const ZERO_FEE_NUM = 0n;
 
-// Frontiere des deux gardes de l'horloge d'enchere (Pool.sol:72-73).
+// Boundary of the two auction clock guards (Pool.sol:72-73).
 //
 //   require(_epochDuration > 0, ZeroEpochDuration());
 //   require(_priorityWindow <= _epochDuration, PriorityWindowTooLong());
 //
-// La premiere est une inegalite STRICTE et n'a pas de borne haute : zero est
-// la seule valeur refusee, 1 la plus petite acceptee. La seconde est un <= :
-// la fenetre peut couvrir l'epoque entiere, elle ne peut pas la depasser.
-// Calcul a la main, sur la duree de production :
-//   14400 <= 14400  -> derniere fenetre acceptee
-//   14401 > 14400   -> premiere fenetre refusee
+// The first is a STRICT inequality with no upper bound: zero is
+// the only rejected value, 1 the smallest accepted. The second is a <=:
+// the window can cover the entire epoch, it cannot exceed it.
+// Hand calculation, on the production duration:
+//   14400 <= 14400  -> last window accepted
+//   14401 > 14400   -> first window rejected
 const ZERO_EPOCH_DURATION = 0n;
-const MIN_EPOCH_DURATION = 1n; // plus petite duree acceptee par le require > 0
-const ABOVE_EPOCH_DURATION = EPOCH_DURATION + 1n; // 14401, premiere fenetre refusee
+const MIN_EPOCH_DURATION = 1n; // smallest duration accepted by the require > 0
+const ABOVE_EPOCH_DURATION = EPOCH_DURATION + 1n; // 14401, first window rejected
 const ZERO_PRIORITY_WINDOW = 0n;
 
 // ---------------------------------------------------------------------------
-// Fixtures et helpers
+// Fixtures and helpers
 //
-// Dupliques depuis Pool.addLiquidity.test.ts, deliberement. Ce fichier ouvre
-// sa propre connexion reseau via network.create() : la partager avec les
-// autres fichiers reviendrait a partager l'etat blockchain et le cache de
-// loadFixture entre des suites qui doivent pouvoir tourner, echouer et
-// evoluer separement (voir test/README.md).
+// Duplicated from Pool.addLiquidity.test.ts, on purpose. This file opens
+// its own network connection via network.create(): sharing it with the
+// other files would mean sharing the blockchain state and the
+// loadFixture cache between suites that must be able to run, fail and
+// evolve separately (see test/README.md).
 // ---------------------------------------------------------------------------
 
-// Deploie les trois ERC-20 seuls. Les tests de gardes deploient ensuite leur
-// pool a la main, avec les arguments de frais qu'ils veulent eprouver : c'est
-// le constructeur lui-meme qui est sous test, il ne peut donc pas etre cache
-// dans la fixture.
+// Deploys the three ERC-20s alone. The guard tests then deploy their
+// pool by hand, with the fee arguments they want to exercise: it is
+// the constructor itself that is under test, so it cannot be cached
+// in the fixture.
 async function deployTokensFixture() {
   const [deployer, depositor, other, treasury] = await viem.getWalletClients();
 
   const wbtc = await viem.deployContract("MockWrappedBTC", ["Wrapped BTC", "wBTC"]);
   const cbbtc = await viem.deployContract("MockWrappedBTC", ["Coinbase BTC", "cbBTC"]);
   const lbtc = await viem.deployContract("MockWrappedBTC", ["Lombard BTC", "lBTC"]);
-  // Le jeton natif MRN, septieme argument du constructeur : le Pool le garde
-  // en immuable pour verser le loyer LP par claimRent (I.4).
+  // The native MRN token, seventh constructor argument: the Pool keeps it
+  // as an immutable to pay out the LP rent through claimRent (I.4).
   const mrn = await viem.deployContract("MRN", []);
 
   const tokenAddresses = [wbtc.address, cbbtc.address, lbtc.address] as const;
@@ -117,12 +117,12 @@ async function deployTokensFixture() {
 
 type TokensFixture = Awaited<ReturnType<typeof deployTokensFixture>>;
 
-// Deploie un pool sur des jetons deja en place, en laissant chaque test
-// choisir _minFeeNum et _nominalFeeNum, et — pour la section III — la duree
-// d'epoque et la fenetre de priorite. Les deux derniers parametres portent
-// les valeurs du deploiement reel par defaut : les tests de la bande de frais
-// n'ont ainsi rien a changer, et seuls ceux qui eprouvent l'horloge les
-// nomment explicitement.
+// Deploys a pool on tokens already in place, letting each test
+// choose _minFeeNum and _nominalFeeNum, and, for section III, the epoch
+// duration and the priority window. The last two parameters carry
+// the values of the real deployment by default: the fee band tests
+// thus have nothing to change, and only those that exercise the clock
+// name them explicitly.
 function deployPoolWith(
   base: TokensFixture,
   minFeeNum: bigint,
@@ -142,11 +142,11 @@ function deployPoolWith(
   ]);
 }
 
-// Fixture nominale : les trois jetons plus un pool deploye avec les valeurs
-// de production, et le timestamp du bloc qui l'a porte. Sous automine, une
-// transaction fait un bloc : le bloc `latest` lu juste apres le deploiement
-// est donc exactement celui du deploiement, ce qui donne la valeur attendue
-// de GENESIS sans jamais la recalculer depuis l'horloge du test.
+// Nominal fixture: the three tokens plus a pool deployed with the
+// production values, and the timestamp of the block that carried it. Under automine, a
+// transaction makes a block: the `latest` block read right after the deployment
+// is therefore exactly the deployment one, which gives the expected value
+// of GENESIS without ever recomputing it from the test clock.
 async function deployTokensAndPoolFixture() {
   const base = await deployTokensFixture();
   const pool = await deployPoolWith(base, MIN_FEE_NUM, DEFAULT_FEE_NUM);
@@ -157,21 +157,21 @@ async function deployTokensAndPoolFixture() {
   return { ...base, pool, deploymentTimestamp: deploymentBlock.timestamp };
 }
 
-// Attrape le revert d'un DEPLOIEMENT et compare le nom de l'erreur decodee a
-// celui attendu.
+// Catches the revert of a DEPLOYMENT and compares the name of the decoded error to
+// the expected one.
 //
-// Deux raisons de ne pas passer par viem.assertions.revertWithCustomError.
-// La premiere est technique et decide a elle seule : ce matcher lit un
-// ContractFunctionRevertedError, que viem ne construit que pour un APPEL de
-// fonction. Un deploiement qui reverte remonte en TransactionExecutionError,
-// et la donnee de revert n'y est jamais decodee ; le selecteur brut vit plus
-// bas dans la chaine `cause`, sur l'erreur que le simulateur Hardhat y greffe.
-// La seconde rejoint ce que test/README.md dit des panics : plutot que de
-// chercher le nom de l'erreur dans le TEXTE du message, ce helper decode les
-// quatre octets contre l'ABI reelle du contrat, puis compare deux noms dans
-// une seule assertion. C'est ce qui permet a la section II.C d'affirmer
-// "FeeTooHigh ET PAS EmptyFeeBand" en nommant, en cas d'echec, l'erreur
-// reellement sortie.
+// Two reasons not to go through viem.assertions.revertWithCustomError.
+// The first is technical and decides on its own: this matcher reads a
+// ContractFunctionRevertedError, which viem only builds for a function CALL.
+// A deployment that reverts comes back as a TransactionExecutionError,
+// and the revert data is never decoded there; the raw selector lives further
+// down the `cause` chain, on the error that the Hardhat simulator grafts onto it.
+// The second joins what test/README.md says about panics: rather than
+// searching for the error name in the message TEXT, this helper decodes the
+// four bytes against the contract's real ABI, then compares two names in
+// a single assertion. This is what lets section II.C state
+// "FeeTooHigh AND NOT EmptyFeeBand" by naming, on failure, the error
+// that actually came out.
 async function assertDeployRevertsWithCustomError(
   promise: Promise<unknown>,
   expectedErrorName: string,
@@ -187,186 +187,186 @@ async function assertDeployRevertsWithCustomError(
         assert.equal(
           decoded.errorName,
           expectedErrorName,
-          `le deploiement a reverte avec ${decoded.errorName}, attendu ${expectedErrorName}`,
+          `the deployment reverted with ${decoded.errorName}, expected ${expectedErrorName}`,
         );
         return;
       }
       current = (current as { cause?: unknown }).cause;
     }
     assert.fail(
-      `aucune donnee de revert trouvee dans la chaine d'erreurs ; erreur recue : ${String(error)}`,
+      `no revert data found in the error chain; error received: ${String(error)}`,
     );
     return;
   }
   assert.fail(
-    `le deploiement aurait du revert avec ${expectedErrorName}, mais il a reussi`,
+    `the deployment should have reverted with ${expectedErrorName}, but it succeeded`,
   );
 }
 
 describe("Pool.constructor", async function () {
 
   // ---------------------------------------------------------------------------
-  // I] Valeurs figees a la construction
+  // I] Values frozen at construction
   //
-  // Une assertion par valeur, et un `it` par valeur : chacune est un getter
-  // distinct, et un test qui les grouperait masquerait laquelle a devie.
+  // One assertion per value, and one `it` per value: each is a distinct
+  // getter, and a test that grouped them would hide which one deviated.
   // ---------------------------------------------------------------------------
 
-  describe("I] Valeurs figees a la construction", function () {
-    describe("A) Immuables relus par leur getter", function () {
-      it("EPOCH_DURATION lit bien _epochDuration", async function () {
+  describe("I] Values frozen at construction", function () {
+    describe("A) Immutables read back through their getter", function () {
+      it("EPOCH_DURATION reads _epochDuration", async function () {
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const epochDuration = await pool.read.EPOCH_DURATION();
         assert.equal(
           epochDuration,
           EPOCH_DURATION,
-          `EPOCH_DURATION() vaut ${epochDuration}, attendu ${EPOCH_DURATION}`,
+          `EPOCH_DURATION() is ${epochDuration}, expected ${EPOCH_DURATION}`,
         );
       });
 
-      it("PRIORITY_WINDOW lit bien _priorityWindow", async function () {
-        // La fenetre de priorite et la duree d'epoque sont deux uint256
-        // consecutifs dans la signature (Pool.sol:60-61) : les verifier
-        // separement, avec deux valeurs volontairement tres differentes
-        // (14400 contre 12), est ce qui prouve qu'aucune n'a ete affectee a
-        // la place de l'autre.
+      it("PRIORITY_WINDOW reads _priorityWindow", async function () {
+        // The priority window and the epoch duration are two consecutive
+        // uint256 in the signature (Pool.sol:60-61): checking them
+        // separately, with two deliberately very different values
+        // (14400 against 12), is what proves that neither was assigned in
+        // place of the other.
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const priorityWindow = await pool.read.PRIORITY_WINDOW();
         assert.equal(
           priorityWindow,
           PRIORITY_WINDOW,
-          `PRIORITY_WINDOW() vaut ${priorityWindow}, attendu ${PRIORITY_WINDOW}`,
+          `PRIORITY_WINDOW() is ${priorityWindow}, expected ${PRIORITY_WINDOW}`,
         );
       });
 
-      it("MIN_FEE_NUM lit bien _minFeeNum", async function () {
+      it("MIN_FEE_NUM reads _minFeeNum", async function () {
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const minFeeNum = await pool.read.MIN_FEE_NUM();
         assert.equal(
           minFeeNum,
           MIN_FEE_NUM,
-          `MIN_FEE_NUM() vaut ${minFeeNum}, attendu ${MIN_FEE_NUM}`,
+          `MIN_FEE_NUM() is ${minFeeNum}, expected ${MIN_FEE_NUM}`,
         );
       });
 
-      it("NOMINAL_FEE_NUM lit bien _nominalFeeNum", async function () {
-        // Meme argument que pour la paire epoque / fenetre : _minFeeNum et
-        // _nominalFeeNum se suivent dans la signature (Pool.sol:62-63) et
-        // valent ici 1 et 5. Les intervertir ferait echouer ce test et le
-        // precedent, pas seulement l'un des deux.
+      it("NOMINAL_FEE_NUM reads _nominalFeeNum", async function () {
+        // Same argument as for the epoch / window pair: _minFeeNum and
+        // _nominalFeeNum follow each other in the signature (Pool.sol:62-63) and
+        // are here 1 and 5. Swapping them would make this test and the
+        // previous one fail, not just one of the two.
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const nominalFeeNum = await pool.read.NOMINAL_FEE_NUM();
         assert.equal(
           nominalFeeNum,
           DEFAULT_FEE_NUM,
-          `NOMINAL_FEE_NUM() vaut ${nominalFeeNum}, attendu ${DEFAULT_FEE_NUM}`,
+          `NOMINAL_FEE_NUM() is ${nominalFeeNum}, expected ${DEFAULT_FEE_NUM}`,
         );
       });
 
-      it("treasury lit bien _treasury", async function () {
+      it("treasury reads _treasury", async function () {
         const { pool, treasury } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const storedTreasury = await pool.read.treasury();
         assert.equal(
           storedTreasury.toLowerCase(),
           treasury.account.address.toLowerCase(),
-          `treasury() vaut ${storedTreasury}, attendu ${treasury.account.address}`,
+          `treasury() is ${storedTreasury}, expected ${treasury.account.address}`,
         );
       });
 
-      it("mrn lit bien _mrn, le septieme argument", async function () {
-        // Le 8e argument a rejoint le constructeur a I.4 : `address _mrn`, en
-        // SEPTIEME position, juste avant `_owner`. Le Pool le fige en immuable
-        // et s'en sert comme jeton de versement du loyer LP dans claimRent
-        // (Pool.sol). Ce test verifie le cablage : que c'est bien l'adresse
-        // MRN passee qui atterrit dans `mrn()`, et pas la tresorerie ou
-        // l'owner qui l'encadrent dans la signature.
+      it("mrn reads _mrn, the seventh argument", async function () {
+        // The 8th argument joined the constructor at I.4: `address _mrn`, in
+        // SEVENTH position, just before `_owner`. The Pool freezes it as an immutable
+        // and uses it as the payout token of the LP rent in claimRent
+        // (Pool.sol). This test checks the wiring: that it is indeed the MRN
+        // address passed that lands in `mrn()`, and not the treasury or
+        // the owner that frame it in the signature.
         const { pool, mrn } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const storedMrn = await pool.read.mrn();
         assert.equal(
           storedMrn.toLowerCase(),
           mrn.address.toLowerCase(),
-          `mrn() vaut ${storedMrn}, attendu ${mrn.address}`,
+          `mrn() is ${storedMrn}, expected ${mrn.address}`,
         );
       });
 
-      it("owner() vaut _owner, l'adresse passee a Ownable", async function () {
-        // L'owner n'est pas stocke par une ligne de Pool.sol mais par
-        // Ownable(_owner) dans l'entete du constructeur (Pool.sol:66). Ce que
-        // ce test verifie n'est donc pas le fonctionnement d'Ownable, hors
-        // perimetre, mais le cablage : que c'est bien le HUITIEME et dernier
-        // argument qui y arrive, et pas msg.sender par defaut ni un autre des
-        // huit (notamment pas l'adresse MRN qui le precede desormais).
+      it("owner() is _owner, the address passed to Ownable", async function () {
+        // The owner is not stored by a line of Pool.sol but by
+        // Ownable(_owner) in the constructor header (Pool.sol:66). What
+        // this test checks is therefore not how Ownable works, out of
+        // scope, but the wiring: that it is indeed the EIGHTH and last
+        // argument that arrives there, and not msg.sender by default nor another of the
+        // eight (notably not the MRN address that now precedes it).
         const { pool, deployer } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const owner = await pool.read.owner();
         assert.equal(
           owner.toLowerCase(),
           deployer.account.address.toLowerCase(),
-          `owner() vaut ${owner}, attendu ${deployer.account.address}`,
+          `owner() is ${owner}, expected ${deployer.account.address}`,
         );
       });
     });
 
-    describe("B) Valeurs prises sur le bloc de deploiement", function () {
-      it("GENESIS vaut le timestamp du bloc de deploiement", async function () {
-        // GENESIS ancre le decoupage en epoques de l'enchere (Pool.sol:67) :
-        // une valeur nulle ou arbitraire y decalerait toutes les epoques a
-        // venir. La valeur attendue est lue sur la chaine, dans le bloc qui a
-        // porte le deploiement, et non calculee depuis l'horloge du test.
+    describe("B) Values taken from the deployment block", function () {
+      it("GENESIS is the timestamp of the deployment block", async function () {
+        // GENESIS anchors the auction's split into epochs (Pool.sol:67):
+        // a zero or arbitrary value there would shift all the epochs to
+        // come. The expected value is read from the chain, in the block that
+        // carried the deployment, and not computed from the test clock.
         const { pool, deploymentTimestamp } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const genesis = await pool.read.GENESIS();
         assert.equal(
           genesis,
           deploymentTimestamp,
-          `GENESIS() vaut ${genesis}, attendu ${deploymentTimestamp} (timestamp du bloc de deploiement)`,
+          `GENESIS() is ${genesis}, expected ${deploymentTimestamp} (deployment block timestamp)`,
         );
       });
 
-      it("GENESIS n'est pas nul", async function () {
-        // Assertion volontairement redondante avec la precedente : elle seule
-        // survit a l'hypothese ou la lecture du bloc rendrait zero. Sans
-        // elle, `GENESIS == deploymentTimestamp` passerait aussi sur un
-        // constructeur qui n'affecterait rien du tout.
+      it("GENESIS is not zero", async function () {
+        // Assertion deliberately redundant with the previous one: it alone
+        // survives the hypothesis where reading the block would return zero. Without
+        // it, `GENESIS == deploymentTimestamp` would also pass on a
+        // constructor that assigned nothing at all.
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const genesis = await pool.read.GENESIS();
         assert.ok(
           genesis > 0n,
-          `GENESIS() vaut ${genesis}, attendu une valeur strictement positive`,
+          `GENESIS() is ${genesis}, expected a strictly positive value`,
         );
       });
     });
 
-    describe("C) Etat mutable de depart", function () {
-      it("feeNum vaut _nominalFeeNum au deploiement", async function () {
-        // Le pool demarre au tarif nominal sans qu'aucun argument dedie ne le
-        // dise : feeNum est initialise depuis _nominalFeeNum (Pool.sol:77).
-        // C'est la seule des valeurs de cette section qui soit mutable
-        // ensuite, par setFee ; ce test fixe son point de depart.
+    describe("C) Initial mutable state", function () {
+      it("feeNum is _nominalFeeNum at deployment", async function () {
+        // The pool starts at the nominal rate without any dedicated argument saying
+        // so: feeNum is initialised from _nominalFeeNum (Pool.sol:77).
+        // It is the only one of the values in this section that is mutable
+        // afterwards, through setFee; this test pins its starting point.
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
-        // feeNum est un uint16 depuis I.1.5 : viem le decode en number, pas en
-        // bigint (seuil a 48 bits). L'arithmetique ne bouge pas, seul le type lu.
+        // feeNum is a uint16 since I.1.5: viem decodes it as a number, not as a
+        // bigint (48-bit threshold). The arithmetic does not change, only the type read.
         const feeNum = BigInt(await pool.read.feeNum());
         assert.equal(
           feeNum,
           DEFAULT_FEE_NUM,
-          `feeNum() vaut ${feeNum} au deploiement, attendu ${DEFAULT_FEE_NUM} (_nominalFeeNum)`,
+          `feeNum() is ${feeNum} at deployment, expected ${DEFAULT_FEE_NUM} (_nominalFeeNum)`,
         );
       });
 
-      it("feeNum et NOMINAL_FEE_NUM partent egaux", async function () {
-        // Formule autrement, sans reference a la constante du test : quelle
-        // que soit la valeur passee, le tarif courant part sur le tarif
-        // nominal. C'est cette egalite, et non la valeur 5, que setFee fera
-        // ensuite diverger.
+      it("feeNum and NOMINAL_FEE_NUM start equal", async function () {
+        // Put another way, without reference to the test's constant: whatever
+        // value is passed, the current rate starts at the nominal rate.
+        // It is this equality, and not the value 5, that setFee will
+        // then make diverge.
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const feeNum = BigInt(await pool.read.feeNum());
@@ -374,18 +374,18 @@ describe("Pool.constructor", async function () {
         assert.equal(
           feeNum,
           nominalFeeNum,
-          `feeNum()=${feeNum} et NOMINAL_FEE_NUM()=${nominalFeeNum} devraient partir egaux`,
+          `feeNum()=${feeNum} and NOMINAL_FEE_NUM()=${nominalFeeNum} should start equal`,
         );
       });
     });
 
-    describe("D) Le panier de jetons", function () {
-      it("token0, token1 et token2 reprennent _tokens dans l'ordre", async function () {
-        // Une seule assertion, sur les trois adresses ensemble : ce qui est
-        // affirme ici est un ORDRE (indice 0 = WBTC, 1 = cbBTC, 2 = LBTC),
-        // et un ordre ne se decompose pas en trois tests independants sans
-        // perdre ce qu'il affirme. Toute la suite en depend : les indices
-        // passes a swap et a addLiquidity n'ont de sens que par lui.
+    describe("D) The token basket", function () {
+      it("token0, token1 and token2 take over _tokens in order", async function () {
+        // A single assertion, on the three addresses together: what is
+        // asserted here is an ORDER (index 0 = WBTC, 1 = cbBTC, 2 = LBTC),
+        // and an order cannot be broken down into three independent tests without
+        // losing what it asserts. The whole suite depends on it: the indices
+        // passed to swap and addLiquidity only make sense through it.
         const { pool, tokenAddresses } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const stored = [
@@ -397,30 +397,30 @@ describe("Pool.constructor", async function () {
         assert.deepEqual(
           stored,
           expected,
-          `panier lu=[${stored}], attendu=[${expected}] (indice 0 = WBTC, 1 = cbBTC, 2 = LBTC)`,
+          `basket read=[${stored}], expected=[${expected}] (index 0 = WBTC, 1 = cbBTC, 2 = LBTC)`,
         );
       });
     });
   });
 
   // ---------------------------------------------------------------------------
-  // II] Les deux gardes de la bande de frais
+  // II] The two fee band guards
   //
-  // Les deux require du constructeur (Pool.sol:70-71) bornent le frais
-  // EFFECTIF, jamais la base : `base * UNBALANCE_FACTOR <= MAX_FEE_NUM`. Avec
-  // MAX_FEE_NUM = 50 et UNBALANCE_FACTOR = 2, la borne des DEUX arguments
-  // tombe donc sur 25, pas sur 50. C'est la seule chose que ces gardes
-  // disent, et c'est ce que cette section epingle des deux cotes de la
-  // frontiere.
+  // The two requires of the constructor (Pool.sol:70-71) bound the
+  // EFFECTIVE fee, never the base: `base * UNBALANCE_FACTOR <= MAX_FEE_NUM`. With
+  // MAX_FEE_NUM = 50 and UNBALANCE_FACTOR = 2, the bound of BOTH arguments
+  // thus lands on 25, not on 50. This is the only thing these guards
+  // say, and it is what this section pins on both sides of the
+  // boundary.
   // ---------------------------------------------------------------------------
 
-  describe("II] Les deux gardes de la bande de frais", function () {
-    describe("A) FeeTooHigh, la borne de _nominalFeeNum", function () {
-      it("_nominalFeeNum = 25 passe : 25 * 2 = 50, exactement MAX_FEE_NUM", async function () {
-        // Le require est un <=, pas un < : la base qui touche exactement le
-        // plafond une fois doublee est acceptee. Le test ne se contente pas
-        // de l'absence de revert, il relit NOMINAL_FEE_NUM : un constructeur
-        // qui ecreterait silencieusement la valeur passerait sinon.
+  describe("II] The two fee band guards", function () {
+    describe("A) FeeTooHigh, the bound of _nominalFeeNum", function () {
+      it("_nominalFeeNum = 25 passes: 25 * 2 = 50, exactly MAX_FEE_NUM", async function () {
+        // The require is a <=, not a <: the base that exactly touches the
+        // ceiling once doubled is accepted. The test is not content
+        // with the absence of a revert, it reads NOMINAL_FEE_NUM back: a constructor
+        // that silently clamped the value would otherwise pass.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(base, MIN_FEE_NUM, MAX_BASE_FEE_NUM);
@@ -429,14 +429,14 @@ describe("Pool.constructor", async function () {
         assert.equal(
           nominalFeeNum,
           MAX_BASE_FEE_NUM,
-          `NOMINAL_FEE_NUM() vaut ${nominalFeeNum}, attendu ${MAX_BASE_FEE_NUM} (derniere base acceptee)`,
+          `NOMINAL_FEE_NUM() is ${nominalFeeNum}, expected ${MAX_BASE_FEE_NUM} (last base accepted)`,
         );
       });
 
-      it("_nominalFeeNum = 26 revert : 26 * 2 = 52 > MAX_FEE_NUM", async function () {
-        // Un satoshi de base au-dessus de la borne precedente. Les deux `it`
-        // pris ensemble situent la frontiere exactement, ce qu'aucun des deux
-        // ne fait seul.
+      it("_nominalFeeNum = 26 reverts: 26 * 2 = 52 > MAX_FEE_NUM", async function () {
+        // One satoshi of base above the previous bound. The two `it`
+        // taken together locate the boundary exactly, which neither of the two
+        // does alone.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -446,14 +446,14 @@ describe("Pool.constructor", async function () {
       });
     });
 
-    describe("B) EmptyFeeBand, la borne de _minFeeNum", function () {
-      it("_minFeeNum = 25 passe : 25 * 2 = 50, exactement MAX_FEE_NUM", async function () {
-        // _nominalFeeNum est laisse a la meme valeur, la seule qui satisfasse
-        // aussi la premiere garde a cette hauteur : la borne etant commune
-        // aux deux arguments, un _nominalFeeNum nominal en dessous ferait ici
-        // une bande a l'envers (plancher au-dessus du nominal), etat que le
-        // constructeur ne refuse pas mais que ce test n'a aucune raison de
-        // fabriquer.
+    describe("B) EmptyFeeBand, the bound of _minFeeNum", function () {
+      it("_minFeeNum = 25 passes: 25 * 2 = 50, exactly MAX_FEE_NUM", async function () {
+        // _nominalFeeNum is left at the same value, the only one that also
+        // satisfies the first guard at this height: the bound being common
+        // to both arguments, a lower nominal _nominalFeeNum would make here
+        // an inverted band (floor above the nominal), a state that the
+        // constructor does not refuse but that this test has no reason to
+        // fabricate.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(base, MAX_BASE_FEE_NUM, MAX_BASE_FEE_NUM);
@@ -462,11 +462,11 @@ describe("Pool.constructor", async function () {
         assert.equal(
           minFeeNum,
           MAX_BASE_FEE_NUM,
-          `MIN_FEE_NUM() vaut ${minFeeNum}, attendu ${MAX_BASE_FEE_NUM} (derniere base acceptee)`,
+          `MIN_FEE_NUM() is ${minFeeNum}, expected ${MAX_BASE_FEE_NUM} (last base accepted)`,
         );
       });
 
-      it("_minFeeNum = 26 revert : 26 * 2 = 52 > MAX_FEE_NUM", async function () {
+      it("_minFeeNum = 26 reverts: 26 * 2 = 52 > MAX_FEE_NUM", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -476,15 +476,15 @@ describe("Pool.constructor", async function () {
       });
     });
 
-    describe("C) Chaque garde sort SON erreur", function () {
-      // Les deux require sont litteralement la meme inegalite sur deux
-      // arguments differents (Pool.sol:70-71). Rien dans le code ne garantit
-      // donc, a la lecture seule, que l'erreur rendue nomme le bon argument :
-      // une interversion des deux noms d'erreur compilerait, passerait les
-      // sections A et B si elles n'exigeaient qu'un revert, et enverrait
-      // l'operateur corriger le mauvais parametre au deploiement. C'est ce
-      // que ces trois cas ferment.
-      it("_nominalFeeNum hors borne, _minFeeNum en borne : FeeTooHigh, jamais EmptyFeeBand", async function () {
+    describe("C) Each guard raises ITS error", function () {
+      // The two requires are literally the same inequality on two
+      // different arguments (Pool.sol:70-71). Nothing in the code therefore guarantees,
+      // on reading alone, that the returned error names the right argument:
+      // a swap of the two error names would compile, would pass
+      // sections A and B if they only required a revert, and would send the
+      // operator to fix the wrong parameter at deployment. This is
+      // what these three cases close.
+      it("_nominalFeeNum out of bound, _minFeeNum within bound: FeeTooHigh, never EmptyFeeBand", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -493,7 +493,7 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("_minFeeNum hors borne, _nominalFeeNum en borne : EmptyFeeBand, jamais FeeTooHigh", async function () {
+      it("_minFeeNum out of bound, _nominalFeeNum within bound: EmptyFeeBand, never FeeTooHigh", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -502,14 +502,14 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("ordre des gardes : les deux arguments hors borne echouent par FeeTooHigh", async function () {
-        // FeeTooHigh est verifie en premier (Pool.sol:70), EmptyFeeBand
-        // ensuite (Pool.sol:71) : quand les deux arguments sont fautifs,
-        // c'est donc le nominal que l'operateur voit signale. Meme genre de
-        // cas que les tests d'ordre des gardes des trois autres suites, et
-        // meme utilite : il documente ce que le deploiement rendra
-        // reellement, plutot que de laisser croire que les deux erreurs sont
-        // interchangeables.
+      it("guard order: both arguments out of bound fail with FeeTooHigh", async function () {
+        // FeeTooHigh is checked first (Pool.sol:70), EmptyFeeBand
+        // next (Pool.sol:71): when both arguments are faulty,
+        // it is therefore the nominal that the operator sees flagged. Same kind of
+        // case as the guard-order tests of the three other suites, and
+        // same usefulness: it documents what the deployment will
+        // actually return, rather than letting one believe that the two errors are
+        // interchangeable.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -521,33 +521,33 @@ describe("Pool.constructor", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // III] Les deux gardes de l'horloge d'enchere
+  // III] The two auction clock guards
   //
-  // Elles ne bornent pas une valeur economique mais la COHERENCE du decoupage
-  // du temps que currentEpoch() derivera ensuite (Pool.sol:92-94, couvert par
-  // test/Pool.currentEpoch.test.ts). Les deux echecs qu'elles ferment sont de
-  // nature differente, et c'est ce qui justifie deux erreurs distinctes.
+  // They do not bound an economic value but the COHERENCE of the split
+  // of time that currentEpoch() will then derive (Pool.sol:92-94, covered by
+  // test/Pool.currentEpoch.test.ts). The two failures they close are of
+  // a different nature, and that is what justifies two distinct errors.
   //
-  // _epochDuration = 0 est un contrat MORT : EPOCH_DURATION etant le
-  // denominateur de currentEpoch(), toute lecture reverterait en panic 0x12,
-  // division par zero. Sans cette garde, le deploiement reussirait et le
-  // defaut ne se revelerait qu'au premier appel, sur un immuable qu'aucune
-  // fonction ne peut plus corriger.
+  // _epochDuration = 0 is a DEAD contract: EPOCH_DURATION being the
+  // denominator of currentEpoch(), every read would revert with panic 0x12,
+  // division by zero. Without this guard, the deployment would succeed and the
+  // defect would only show at the first call, on an immutable that no
+  // function can fix any more.
   //
-  // _priorityWindow > _epochDuration est un contrat INCOHERENT plutot que
-  // mort : la fenetre pendant laquelle le gestionnaire sortant garde la main
-  // couvrirait alors plus que le mandat lui-meme, donc la priorite ne
-  // s'eteindrait jamais et l'enchere ne changerait jamais de main. Le
-  // deploiement passerait, et le protocole serait fige.
+  // _priorityWindow > _epochDuration is an INCOHERENT contract rather than
+  // a dead one: the window during which the outgoing manager keeps control
+  // would then cover more than the mandate itself, so the priority
+  // would never expire and the auction would never change hands. The
+  // deployment would pass, and the protocol would be frozen.
   // ---------------------------------------------------------------------------
 
-  describe("III] Les deux gardes de l'horloge d'enchere", function () {
-    describe("A) ZeroEpochDuration, la borne de _epochDuration", function () {
-      it("_epochDuration = 0 revert : ZeroEpochDuration", async function () {
-        // La fenetre est mise a zero elle aussi, pour que ce cas n'eprouve
-        // QUE la premiere garde : avec la fenetre de production (12), la
-        // seconde garde serait fautive en meme temps, et c'est le cas
-        // d'ordre de la section C, pas celui-ci.
+  describe("III] The two auction clock guards", function () {
+    describe("A) ZeroEpochDuration, the bound of _epochDuration", function () {
+      it("_epochDuration = 0 reverts: ZeroEpochDuration", async function () {
+        // The window is set to zero too, so that this case exercises
+        // ONLY the first guard: with the production window (12), the
+        // second guard would be faulty at the same time, and that is the
+        // order case of section C, not this one.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -556,12 +556,12 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("_epochDuration = 1 passe : c'est un > 0, pas un seuil de duree", async function () {
-        // La garde ne dit rien de la PERTINENCE de la duree, seulement de sa
-        // non-nullite : une epoque d'une seconde est un deploiement legitime
-        // du point de vue du contrat. Le test relit EPOCH_DURATION plutot que
-        // de constater l'absence de revert, un constructeur qui remplacerait
-        // silencieusement la valeur par un plancher passerait sinon.
+      it("_epochDuration = 1 passes: it is a > 0, not a duration threshold", async function () {
+        // The guard says nothing about the RELEVANCE of the duration, only about its
+        // non-nullity: a one-second epoch is a legitimate deployment
+        // from the contract's point of view. The test reads EPOCH_DURATION back rather than
+        // noting the absence of a revert, a constructor that silently replaced
+        // the value with a floor would otherwise pass.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(
@@ -569,26 +569,26 @@ describe("Pool.constructor", async function () {
           MIN_FEE_NUM,
           DEFAULT_FEE_NUM,
           MIN_EPOCH_DURATION,
-          MIN_EPOCH_DURATION, // 1 <= 1, la seconde garde passe de justesse
+          MIN_EPOCH_DURATION, // 1 <= 1, the second guard passes by a hair
         );
 
         const epochDuration = await pool.read.EPOCH_DURATION();
         assert.equal(
           epochDuration,
           MIN_EPOCH_DURATION,
-          `EPOCH_DURATION() vaut ${epochDuration}, attendu ${MIN_EPOCH_DURATION} (plus petite duree acceptee)`,
+          `EPOCH_DURATION() is ${epochDuration}, expected ${MIN_EPOCH_DURATION} (smallest duration accepted)`,
         );
       });
     });
 
-    describe("B) PriorityWindowTooLong, la borne de _priorityWindow", function () {
-      it("_priorityWindow = EPOCH_DURATION passe : le require est un <=", async function () {
-        // La frontiere, et le seul cas ou les deux valeurs coincident. Une
-        // fenetre egale a l'epoque signifie que le gestionnaire sortant garde
-        // la priorite jusqu'a la derniere seconde de son mandat, ce que le
-        // contrat autorise. Calcul a la main : 14400 <= 14400.
-        // Le test relit PRIORITY_WINDOW : la seule absence de revert ne
-        // distinguerait pas ce deploiement d'un ecretage silencieux.
+    describe("B) PriorityWindowTooLong, the bound of _priorityWindow", function () {
+      it("_priorityWindow = EPOCH_DURATION passes: the require is a <=", async function () {
+        // The boundary, and the only case where the two values coincide. A
+        // window equal to the epoch means the outgoing manager keeps
+        // priority until the last second of their mandate, which the
+        // contract allows. Hand calculation: 14400 <= 14400.
+        // The test reads PRIORITY_WINDOW back: the mere absence of a revert would not
+        // distinguish this deployment from a silent clamp.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(
@@ -603,14 +603,14 @@ describe("Pool.constructor", async function () {
         assert.equal(
           priorityWindow,
           EPOCH_DURATION,
-          `PRIORITY_WINDOW() vaut ${priorityWindow}, attendu ${EPOCH_DURATION} (derniere fenetre acceptee)`,
+          `PRIORITY_WINDOW() is ${priorityWindow}, expected ${EPOCH_DURATION} (last window accepted)`,
         );
       });
 
-      it("_priorityWindow = EPOCH_DURATION + 1 revert : PriorityWindowTooLong", async function () {
-        // Une seconde au-dessus de la borne precedente. Les deux `it` pris
-        // ensemble situent la frontiere exactement, ce qu'aucun des deux ne
-        // fait seul. Calcul a la main : 14401 > 14400.
+      it("_priorityWindow = EPOCH_DURATION + 1 reverts: PriorityWindowTooLong", async function () {
+        // One second above the previous bound. The two `it` taken
+        // together locate the boundary exactly, which neither of the two does
+        // alone. Hand calculation: 14401 > 14400.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -619,11 +619,11 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("_priorityWindow = 0 passe : la garde n'a pas de borne basse", async function () {
-        // Le pendant du cas precedent de l'autre cote. Une fenetre nulle est
-        // un deploiement legitime, celui ou le gestionnaire sortant n'a
-        // aucune priorite : l'enchere est alors ouverte a tous des la
-        // premiere seconde de chaque epoque. Calcul a la main : 0 <= 14400.
+      it("_priorityWindow = 0 passes: the guard has no lower bound", async function () {
+        // The counterpart of the previous case on the other side. A zero window is
+        // a legitimate deployment, one where the outgoing manager has
+        // no priority: the auction is then open to everyone from the
+        // first second of each epoch. Hand calculation: 0 <= 14400.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(
@@ -638,34 +638,34 @@ describe("Pool.constructor", async function () {
         assert.equal(
           priorityWindow,
           ZERO_PRIORITY_WINDOW,
-          `PRIORITY_WINDOW() vaut ${priorityWindow}, attendu ${ZERO_PRIORITY_WINDOW} (fenetre nulle, autorisee)`,
+          `PRIORITY_WINDOW() is ${priorityWindow}, expected ${ZERO_PRIORITY_WINDOW} (zero window, allowed)`,
         );
       });
     });
 
-  describe("III.C) Chaque garde sort SON erreur, plusieurs arguments fautifs a la fois", function () {
-      // Meme argument qu'a la section II.C, et meme necessite. Les quatre
-      // require du constructeur se suivent (Pool.sol:70-73) et rendent quatre
-      // erreurs sans argument : rien, a la lecture seule, ne garantit que
-      // celle qui sort nomme le bon parametre. Une interversion compilerait,
-      // passerait des tests qui n'exigeraient qu'un revert, et enverrait
-      // l'operateur corriger la mauvaise valeur au deploiement — sur un
-      // contrat dont ces quatre valeurs sont immuables.
+  describe("III.C) Each guard raises ITS error, several faulty arguments at once", function () {
+      // Same argument as in section II.C, and same necessity. The four
+      // requires of the constructor follow one another (Pool.sol:70-73) and return four
+      // errors without arguments: nothing, on reading alone, guarantees that
+      // the one that comes out names the right parameter. A swap would compile,
+      // would pass tests that only required a revert, and would send the
+      // operator to fix the wrong value at deployment, on a
+      // contract whose four values are immutable.
       //
-      // Les cas a UN seul argument fautif sont deja tenus par les sections A
-      // et B : leurs deux `it` de revert decodent le nom de l'erreur, ils
-      // affirment donc bien "ZeroEpochDuration ET PAS autre chose". Les
-      // reprendre ici a l'identique n'ajouterait rien. Ce que cette section
-      // ferme est le cas ou PLUSIEURS arguments sont hors borne en meme
-      // temps, ou le nom rendu depend de l'ordre des require et de rien
-      // d'autre.
-      it("les deux arguments d'horloge fautifs echouent par ZeroEpochDuration, jamais PriorityWindowTooLong", async function () {
-        // _epochDuration = 0 avec _priorityWindow = 12 rend les DEUX gardes
-        // fautives a la fois : la duree est nulle, et 12 > 0 viole aussi la
-        // seconde. ZeroEpochDuration est verifiee en premier (Pool.sol:72
-        // avant 73), c'est donc elle que l'operateur voit — et c'est la bonne,
-        // corriger la fenetre ne sauverait pas un contrat dont currentEpoch()
-        // diviserait par zero.
+      // The cases with ONE faulty argument are already covered by sections A
+      // and B: their two revert `it`s decode the error name, so they
+      // do assert "ZeroEpochDuration AND NOT anything else". Taking
+      // them up again here identically would add nothing. What this section
+      // closes is the case where SEVERAL arguments are out of bound at the same
+      // time, where the returned name depends on the order of the requires and on nothing
+      // else.
+      it("both faulty clock arguments fail with ZeroEpochDuration, never PriorityWindowTooLong", async function () {
+        // _epochDuration = 0 with _priorityWindow = 12 makes BOTH guards
+        // faulty at once: the duration is zero, and 12 > 0 also violates the
+        // second. ZeroEpochDuration is checked first (Pool.sol:72
+        // before 73), so it is the one the operator sees, and it is the right one,
+        // fixing the window would not save a contract whose currentEpoch()
+        // would divide by zero.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -674,12 +674,12 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("une bande de frais fautive ET une horloge fautive echouent par FeeTooHigh", async function () {
-        // Les deux gardes de frais precedent les deux gardes d'horloge dans
-        // le corps du constructeur (Pool.sol:70-71 avant 72-73). Ce cas
-        // etablit l'ordre ENTRE les deux paires, ce qu'aucun des tests de la
-        // section II.C ni des trois cas ci-dessus ne fait : eux comparent
-        // deux gardes voisines, celui-ci compare les deux familles.
+      it("a faulty fee band AND a faulty clock fail with FeeTooHigh", async function () {
+        // The two fee guards precede the two clock guards in
+        // the constructor body (Pool.sol:70-71 before 72-73). This case
+        // establishes the order BETWEEN the two pairs, which none of the tests of
+        // section II.C nor of the three cases above do: they compare
+        // two neighbouring guards, this one compares the two families.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -691,18 +691,18 @@ describe("Pool.constructor", async function () {
   });
 
   // ---------------------------------------------------------------------------
-  // IV] Cas limites
+  // IV] Edge cases
   // ---------------------------------------------------------------------------
 
-  describe("IV] Cas limites", function () {
-    describe("A) Frais nuls, acceptes deliberement", function () {
-      // Ni l'une ni l'autre garde n'a de borne basse : 0 * 2 = 0 <= 50, les
-      // deux passent. Ce n'est pas un oubli. Une partie de la suite existante
-      // (deployZeroFeeTokensAndPoolFixture dans trois des quatre fichiers)
-      // deploie a frais nul pour isoler l'arithmetique du produit constant du
-      // bruit du frais : sans ce zero, les valeurs posees a la main dans ces
-      // tests devraient toutes absorber une troncature supplementaire.
-      it("_nominalFeeNum = 0 deploie, et feeNum part a zero", async function () {
+  describe("IV] Edge cases", function () {
+    describe("A) Zero fees, deliberately accepted", function () {
+      // Neither guard has a lower bound: 0 * 2 = 0 <= 50, both
+      // pass. This is not an oversight. Part of the existing suite
+      // (deployZeroFeeTokensAndPoolFixture in three of the four files)
+      // deploys at zero fee to isolate the constant-product arithmetic from the
+      // fee noise: without this zero, the hand-set values in those
+      // tests would all have to absorb an extra truncation.
+      it("_nominalFeeNum = 0 deploys, and feeNum starts at zero", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(base, ZERO_FEE_NUM, ZERO_FEE_NUM);
@@ -711,15 +711,15 @@ describe("Pool.constructor", async function () {
         assert.equal(
           feeNum,
           ZERO_FEE_NUM,
-          `feeNum() vaut ${feeNum} sur un pool deploye a frais nul, attendu ${ZERO_FEE_NUM}`,
+          `feeNum() is ${feeNum} on a pool deployed with zero fee, expected ${ZERO_FEE_NUM}`,
         );
       });
 
-      it("_minFeeNum = 0 deploie, et MIN_FEE_NUM vaut zero", async function () {
-        // Le plancher de la bande peut donc etre nul tout en laissant un
-        // nominal strictement positif : la bande [0, 5] est un etat legitime
-        // du contrat, et c'est celui qu'exercent les fixtures a frais nul
-        // apres un setFee.
+      it("_minFeeNum = 0 deploys, and MIN_FEE_NUM is zero", async function () {
+        // The band floor can therefore be zero while leaving a strictly
+        // positive nominal: the band [0, 5] is a legitimate state
+        // of the contract, and it is the one the zero-fee fixtures exercise
+        // after a setFee.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(base, ZERO_FEE_NUM, DEFAULT_FEE_NUM);
@@ -728,18 +728,18 @@ describe("Pool.constructor", async function () {
         assert.equal(
           minFeeNum,
           ZERO_FEE_NUM,
-          `MIN_FEE_NUM() vaut ${minFeeNum} sur un pool deploye a plancher nul, attendu ${ZERO_FEE_NUM}`,
+          `MIN_FEE_NUM() is ${minFeeNum} on a pool deployed with a zero floor, expected ${ZERO_FEE_NUM}`,
         );
       });
     });
 
-    describe("B) treasury et owner sont deux roles distincts", function () {
-      // Le constructeur prend les deux separement (Pool.sol:64-65). Rien ne
-      // les empeche d'etre confondus en production, mais la fixture les
-      // separe exactement pour que les tests ci-dessus prouvent quelque
-      // chose : sur un deploiement ou treasury == owner, une affectation
-      // croisee entre les deux passerait inapercue.
-      it("la fixture donne bien deux adresses differentes a treasury et a owner", async function () {
+    describe("B) treasury and owner are two distinct roles", function () {
+      // The constructor takes the two separately (Pool.sol:64-65). Nothing
+      // prevents them from being the same in production, but the fixture
+      // separates them precisely so that the tests above prove
+      // something: on a deployment where treasury == owner, a crossed
+      // assignment between the two would go unnoticed.
+      it("the fixture gives treasury and owner two different addresses", async function () {
         const { pool } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const storedTreasury = (await pool.read.treasury()).toLowerCase();
@@ -747,15 +747,15 @@ describe("Pool.constructor", async function () {
         assert.notEqual(
           storedTreasury,
           owner,
-          `treasury()=${storedTreasury} et owner()=${owner} sont confondus : le test de cablage ne prouverait plus rien`,
+          `treasury()=${storedTreasury} and owner()=${owner} are the same: the wiring test would prove nothing any more`,
         );
       });
 
-      it("treasury n'est aucune des autres adresses de la fixture", async function () {
-        // Les quatre comptes de la fixture sont deployer, depositor, other et
-        // treasury, dans cet ordre. Verifier que treasury() n'est aucun des
-        // trois premiers ferme les affectations croisees que la seule
-        // comparaison a l'owner laisserait passer.
+      it("treasury is none of the other fixture addresses", async function () {
+        // The four fixture accounts are deployer, depositor, other and
+        // treasury, in that order. Checking that treasury() is none of the
+        // first three closes the crossed assignments that the comparison
+        // to the owner alone would let through.
         const { pool, deployer, depositor, other } = await networkHelpers.loadFixture(deployTokensAndPoolFixture);
 
         const storedTreasury = (await pool.read.treasury()).toLowerCase();
@@ -764,27 +764,27 @@ describe("Pool.constructor", async function () {
         );
         assert.ok(
           !forbidden.includes(storedTreasury),
-          `treasury()=${storedTreasury} coincide avec l'un des trois autres comptes de la fixture [${forbidden}]`,
+          `treasury()=${storedTreasury} matches one of the three other fixture accounts [${forbidden}]`,
         );
       });
     });
   });
 
   // ---------------------------------------------------------------------------
-  // V] I.7 #3 — Garde d'adresse nulle sur les jetons du panier
+  // V] I.7 #3: zero-address guard on the basket tokens
   //
-  // La garde de deploiement `token0 != address(0) && token1 != address(0)
-  // && token2 != address(0)` (Pool.sol, en amont de la garde de doublons
-  // et de decimales) sort `InvalidTokenAddress` : sans elle, `decimals()`
-  // reverterait en panic 0x21 (appel sur adresse nulle ERC-20), et le
-  // deployer verrait un revert sans cause lisible. L'ordre des trois
-  // gardes d'adresse nulle (token0/1/2) -> doublons -> MRN -> decimales
-  // tient : un panier a zeros ne traverse pas la garde de doublons.
+  // The deployment guard `token0 != address(0) && token1 != address(0)
+  // && token2 != address(0)` (Pool.sol, upstream of the duplicates guard
+  // and the decimals guard) raises `InvalidTokenAddress`: without it, `decimals()`
+  // would revert with panic 0x21 (call on the zero address ERC-20), and the
+  // deployer would see a revert with no readable cause. The order of the three
+  // zero-address guards (token0/1/2) -> duplicates -> MRN -> decimals
+  // holds: a basket of zeros does not get past the duplicates guard.
   // ---------------------------------------------------------------------------
 
-  describe("V] I.7 #3 — garde d'adresse nulle sur les jetons", function () {
-    describe("A) Un token nul parmi trois : InvalidTokenAddress", function () {
-      it("token0 = address(0) revert : InvalidTokenAddress", async function () {
+  describe("V] I.7 #3: zero-address guard on the tokens", function () {
+    describe("A) One zero token among three: InvalidTokenAddress", function () {
+      it("token0 = address(0) reverts: InvalidTokenAddress", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
         await assertDeployRevertsWithCustomError(
           viem.deployContract("Pool", [
@@ -801,7 +801,7 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("token1 = address(0) revert : InvalidTokenAddress", async function () {
+      it("token1 = address(0) reverts: InvalidTokenAddress", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
         await assertDeployRevertsWithCustomError(
           viem.deployContract("Pool", [
@@ -818,7 +818,7 @@ describe("Pool.constructor", async function () {
         );
       });
 
-      it("token2 = address(0) revert : InvalidTokenAddress", async function () {
+      it("token2 = address(0) reverts: InvalidTokenAddress", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
         await assertDeployRevertsWithCustomError(
           viem.deployContract("Pool", [
@@ -836,12 +836,12 @@ describe("Pool.constructor", async function () {
       });
     });
 
-    describe("B) Panier nominal, le deployement reussit", function () {
-      it("trois jetons non nuls passent la garde d'adresse", async function () {
-        // La fixture nominale deployePoolWith(deployTokensFixture, ...)
-        // couvre deja ce cas, mais on l'asserte explicitement ici pour
-        // que la section V] soit autonome : la garde est satisfaite,
-        // les trois adresses distinctes passent.
+    describe("B) Nominal basket, the deployment succeeds", function () {
+      it("three non-zero tokens pass the address guard", async function () {
+        // The nominal fixture deployPoolWith(deployTokensFixture, ...)
+        // already covers this case, but we assert it explicitly here so
+        // that section V] is self-contained: the guard is satisfied,
+        // the three distinct addresses pass.
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         const pool = await deployPoolWith(base, MIN_FEE_NUM, DEFAULT_FEE_NUM);
@@ -849,9 +849,9 @@ describe("Pool.constructor", async function () {
         const t0 = (await pool.read.token0()).toLowerCase();
         const t1 = (await pool.read.token1()).toLowerCase();
         const t2 = (await pool.read.token2()).toLowerCase();
-        assert.notEqual(t0, "0x0000000000000000000000000000000000000000", "token0 nul apres deployement");
-        assert.notEqual(t1, "0x0000000000000000000000000000000000000000", "token1 nul apres deployement");
-        assert.notEqual(t2, "0x0000000000000000000000000000000000000000", "token2 nul apres deployement");
+        assert.notEqual(t0, "0x0000000000000000000000000000000000000000", "token0 is zero after deployment");
+        assert.notEqual(t1, "0x0000000000000000000000000000000000000000", "token1 is zero after deployment");
+        assert.notEqual(t2, "0x0000000000000000000000000000000000000000", "token2 is zero after deployment");
       });
     });
   });

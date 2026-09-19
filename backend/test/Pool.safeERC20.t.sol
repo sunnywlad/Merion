@@ -8,21 +8,21 @@ import {MockMisbehavingBTC} from "../contracts/MockMisbehavingBTC.sol";
 import {MRN} from "../contracts/MRN.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-// Couvre G1 : Pool utilise `SafeERC20` (using SafeERC20 for IERC20, Pool.sol:7)
-// sur ses quatre sites d'appel (safeTransferFrom dans addLiquidity, safeTransfer
-// dans removeLiquidity, safeTransferFrom puis safeTransfer dans swap). La
-// promesse de SafeERC20, telle que lue dans le SafeERC20.sol installe
-// (node_modules/@openzeppelin/contracts, v5.6) : un jeton dont l'appel reussit
-// mais renvoie explicitement `false` doit faire revert (SafeERC20FailedOperation),
-// alors qu'un jeton dont l'appel reussit mais ne renvoie AUCUNE donnee (le cas
-// USDT) doit etre accepte comme un succes. Ce n'est PAS "les deux revertent" :
-// c'est cette distinction precise que SafeERC20 existe pour trancher, et que
-// ces tests etablissent des deux cotes, sur chacun des quatre sites.
+// Covers G1: Pool uses `SafeERC20` (using SafeERC20 for IERC20, Pool.sol:7)
+// at its four call sites (safeTransferFrom in addLiquidity, safeTransfer
+// in removeLiquidity, safeTransferFrom then safeTransfer in swap). The
+// promise of SafeERC20, as read in the installed SafeERC20.sol
+// (node_modules/@openzeppelin/contracts, v5.6): a token whose call succeeds
+// but explicitly returns `false` must revert (SafeERC20FailedOperation),
+// whereas a token whose call succeeds but returns NO data (the USDT case)
+// must be accepted as a success. This is NOT "both revert":
+// it is this precise distinction that SafeERC20 exists to settle, and that
+// these tests establish on both sides, at each of the four sites.
 //
-// `misbehaving` joue le role de token0 (a la place de wBTC) : les trois autres
-// legs restent des MockWrappedBTC ordinaires, pour isoler le comportement de
-// SafeERC20 sur un seul site a la fois plutot que de le diluer sur les trois
-// jambes en meme temps.
+// `misbehaving` plays the role of token0 (in place of wBTC): the other three
+// legs remain ordinary MockWrappedBTC, to isolate SafeERC20's behaviour
+// at a single site at a time rather than diluting it across the three
+// legs at once.
 contract PoolSafeERC20Test is Test {
 
   MockMisbehavingBTC public misbehaving;
@@ -57,7 +57,7 @@ contract PoolSafeERC20Test is Test {
   }
 
   // ---------------------------------------------------------------------
-  // I) addLiquidity : safeTransferFrom (Pool.sol:114-116, jambe token0)
+  // I) addLiquidity: safeTransferFrom (Pool.sol:114-116, token0 leg)
   // ---------------------------------------------------------------------
 
   function test_AddLiquidity_TransferFromReturningFalse_Reverts() public {
@@ -72,28 +72,28 @@ contract PoolSafeERC20Test is Test {
 
     uint256 mintedShares = pool.addLiquidity(0, SEED, 0);
 
-    // Amorcage a montants egaux (Pool.sol:93) : mintedShares = 3 * SEED -
-    // MINIMUM_LIQUIDITY, exactement comme un jeton conforme l'aurait donne.
-    // L'absence de valeur de retour sur transferFrom n'a rien change au
-    // resultat : SafeERC20 l'a traitee comme un succes.
+    // Seeding at equal amounts (Pool.sol:93): mintedShares = 3 * SEED -
+    // MINIMUM_LIQUIDITY, exactly as a compliant token would have given.
+    // The absence of a return value on transferFrom changed nothing in the
+    // result: SafeERC20 treated it as a success.
     assertEq(mintedShares, 3 * SEED - pool.MINIMUM_LIQUIDITY());
     assertEq(pool.reserves(0), SEED);
     assertEq(misbehaving.balanceOf(address(pool)), SEED);
   }
 
   // ---------------------------------------------------------------------
-  // II) removeLiquidity : safeTransfer (Pool.sol:130-132, jambe token0)
+  // II) removeLiquidity: safeTransfer (Pool.sol:130-132, token0 leg)
   // ---------------------------------------------------------------------
 
   function test_RemoveLiquidity_TransferReturningFalse_Reverts() public {
     pool.addLiquidity(0, SEED, 0);
     misbehaving.setTransferMode(MockMisbehavingBTC.ReturnMode.False);
-    // burnedShares est lu AVANT d'armer expectRevert : vm.expectRevert porte
-    // sur le tout PROCHAIN appel externe, et pool.balanceOf(...) en est un
-    // (meme si c'est une lecture sur `pool` lui-meme). L'evaluer comme
-    // argument de removeLiquidity, apres expectSafeERC20Revert(), ferait de
-    // CET appel-la le "prochain appel" attendu en echec, alors qu'il reussit
-    // toujours : la ligne suivante echouerait alors par surprise.
+    // burnedShares is read BEFORE arming expectRevert: vm.expectRevert applies
+    // to the very NEXT external call, and pool.balanceOf(...) is one
+    // (even if it is a read on `pool` itself). Evaluating it as an
+    // argument of removeLiquidity, after expectSafeERC20Revert(), would make
+    // THAT call the "next call" expected to fail, while it always
+    // succeeds: the following line would then fail by surprise.
     uint256 burnedShares = pool.balanceOf(address(this));
 
     expectSafeERC20Revert();
@@ -105,8 +105,8 @@ contract PoolSafeERC20Test is Test {
     pool.addLiquidity(0, SEED, 0);
     misbehaving.setTransferMode(MockMisbehavingBTC.ReturnMode.Nothing);
     uint256 burnedShares = pool.balanceOf(address(this));
-    // La totalite du solde "libre" du deposant (hors MINIMUM_LIQUIDITY,
-    // acquis a l'adresse morte) : amountsOut[0] = reserves[0] * burnedShares
+    // The entire "free" balance of the depositor (excluding MINIMUM_LIQUIDITY,
+    // held by the dead address): amountsOut[0] = reserves[0] * burnedShares
     // / totalSupply().
     uint256 expectedOut = uint256(pool.reserves(0)) * burnedShares / pool.totalSupply();
 
@@ -118,7 +118,7 @@ contract PoolSafeERC20Test is Test {
   }
 
   // ---------------------------------------------------------------------
-  // III) swap, jambe entrante : safeTransferFrom (Pool.sol:161)
+  // III) swap, incoming leg: safeTransferFrom (Pool.sol:161)
   // ---------------------------------------------------------------------
 
   function test_Swap_IndexInTransferFromReturningFalse_Reverts() public {
@@ -133,13 +133,13 @@ contract PoolSafeERC20Test is Test {
     pool.addLiquidity(0, SEED, 0);
     misbehaving.setTransferFromMode(MockMisbehavingBTC.ReturnMode.Nothing);
     uint256 amount = 100e8;
-    // I.2 — le swap utilise effectiveFeeNum, pas feeNum, pour la lecture du
-    // frais effectif. Sur une pool equilibree (reserves[_indexIn] ==
-    // reserves[_indexOut]), la regle d'UNBALANCE_TOL_BPS place la direction
-    // "in band" et effective = feeInForce() = feeNum = 5. Mais la formule
-    // du quotient n'est plus amount * (FEE_DEN - feeNum) / FEE_DEN, c'est
-    // amount - amount * effective / FEE_DEN, avec une troncature differente
-    // (l'ordre des operations change d'une unite au pire).
+    // I.2: the swap uses effectiveFeeNum, not feeNum, to read the
+    // effective fee. On a balanced pool (reserves[_indexIn] ==
+    // reserves[_indexOut]), the UNBALANCE_TOL_BPS rule places the direction
+    // "in band" and effective = feeInForce() = feeNum = 5. But the quotient
+    // formula is no longer amount * (FEE_DEN - feeNum) / FEE_DEN, it is
+    // amount - amount * effective / FEE_DEN, with a different truncation
+    // (the order of operations changes by one unit at worst).
     uint256 effective = pool.effectiveFeeNum(0, 1);
     uint256 amountAfterFee = amount - amount * effective / pool.FEE_DEN();
     uint256 expectedOut = amountAfterFee * pool.reserves(1) / (amountAfterFee + pool.reserves(0));
@@ -147,12 +147,12 @@ contract PoolSafeERC20Test is Test {
     uint256 amountOut = pool.swap(0, amount, 1, 0);
 
     assertEq(amountOut, expectedOut);
-    // I.2 — la reserve du token d'entree ne recoit plus le _amount entier :
-    // elle absorbe _amount - protocolCut - managerCut. Sur cette fixture
-    // (pas de gestionnaire, feeNum = 5, FEE_DEN = 10000, PROTOCOL_FEE_BPS =
-    // 1000, SPLIT_DEN = 10000) : baseAmount = 100e8 * 5 / 10000 = 5e6 ;
-    // protocolCut = 5e6 * 1000 / 10000 = 5e5 = 500_000. La nouvelle
-    // reserve vaut donc SEED + amount - 500_000.
+    // I.2: the incoming token's reserve no longer receives the whole _amount:
+    // it absorbs _amount - protocolCut - managerCut. On this fixture
+    // (no manager, feeNum = 5, FEE_DEN = 10000, PROTOCOL_FEE_BPS =
+    // 1000, SPLIT_DEN = 10000): baseAmount = 100e8 * 5 / 10000 = 5e6;
+    // protocolCut = 5e6 * 1000 / 10000 = 5e5 = 500_000. The new
+    // reserve is therefore SEED + amount - 500_000.
     uint256 baseAmount = amount * pool.feeInForce() / pool.FEE_DEN();
     uint256 protocolCut = baseAmount * pool.PROTOCOL_FEE_BPS() / pool.SPLIT_DEN();
     uint256 managerCut = pool.manager() == address(0) ? 0 : baseAmount - protocolCut;
@@ -160,7 +160,7 @@ contract PoolSafeERC20Test is Test {
   }
 
   // ---------------------------------------------------------------------
-  // IV) swap, jambe sortante : safeTransfer (Pool.sol:162)
+  // IV) swap, outgoing leg: safeTransfer (Pool.sol:162)
   // ---------------------------------------------------------------------
 
   function test_Swap_IndexOutTransferReturningFalse_Reverts() public {

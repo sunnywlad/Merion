@@ -19,10 +19,10 @@ contract MrnFaucetTest is Test {
   uint256 public constant FAUCET_FUNDING = 10_000_000 * 10 ** 18;
 
   function setUp() public {
-    // L'EDR démarre à `block.timestamp = 1`, donc `nextAllowedAt = 0 + 8 h
-    // = 28800` dépasse la valeur initiale et le premier `drip()` reverterait
-    // sans raison. On cale l'horloge sur une date de prod pour que la garde
-    // se comporte comme sur une vraie chaîne.
+    // The EDR starts at `block.timestamp = 1`, so `nextAllowedAt = 0 + 8 h
+    // = 28800` exceeds the initial value and the first `drip()` would revert
+    // for no reason. The clock is set to a prod-like date so the guard
+    // behaves as on a real chain.
     vm.warp(1_700_000_000);
 
     mrn = new MRN();
@@ -94,9 +94,9 @@ contract MrnFaucetTest is Test {
   }
 
   function test_dripRevertsWhenFaucetEmpty() public {
-    // Vue d'abord pour ne pas consommer le prank qui suit : `vm.prank` ne
-    // s'applique qu'à l'appel immédiatement suivant, et `balanceOf` est un
-    // appel (`staticcall`) qui le consomme quand même en EDR.
+    // View first so as not to consume the prank that follows: `vm.prank`
+    // only applies to the immediately next call, and `balanceOf` is a
+    // call (`staticcall`) that consumes it anyway in EDR.
     uint256 faucetBal = mrn.balanceOf(address(faucet));
 
     vm.prank(owner);
@@ -157,7 +157,7 @@ contract MrnFaucetTest is Test {
   }
 
   function test_zeroDripAmountIsAllowed() public {
-    // Faucet séparé pour ne pas perturber le compteur des autres tests.
+    // Separate faucet so as not to disturb the counter of the other tests.
     MrnFaucet emptyFaucet = new MrnFaucet(address(mrn), 0, DRIP_INTERVAL, owner);
 
     vm.prank(alice);

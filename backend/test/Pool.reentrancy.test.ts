@@ -1,35 +1,35 @@
-// Suite de non-regression de la faille d'audit F4 : reentrance en
+// Non-regression suite for audit flaw F4: reentrancy in
 // add-liquidity.
 //
-// Ce que la suite interroge. `Pool.addLiquidity` frappe les parts LP et
-// ecrit les trois reserves AVANT la boucle des trois `safeTransferFrom`.
-// Entre ces deux moments, le pool a credite trois reserves et n'a encaisse
-// au plus qu'un jeton. Un jeton du panier dote d'un hook cote PAYEUR
-// permettait de rentrer dans `removeLiquidity` a cet instant precis, et
-// `removeLiquidity` ne portait alors ni `nonReentrant` ni
-// `whenNotPaused` : le reentrant se servait sur des reserves qu'il n'avait
-// pas financees. Le correctif pose `nonReentrant` sur `addLiquidity`,
-// `removeLiquidity` et `swap`, SANS toucher a l'ordre des operations, qui
-// est delibere et couvert par les suites existantes.
+// What the suite probes. `Pool.addLiquidity` mints the LP shares and
+// writes the three reserves BEFORE the loop of the three `safeTransferFrom`.
+// Between these two moments, the pool has credited three reserves and has collected
+// at most one token. A basket token endowed with a hook on the PAYER side
+// allowed re-entering `removeLiquidity` at that precise instant, and
+// `removeLiquidity` then carried neither `nonReentrant` nor
+// `whenNotPaused`: the re-entrant party helped itself to reserves it had not
+// funded. The fix places `nonReentrant` on `addLiquidity`,
+// `removeLiquidity` and `swap`, WITHOUT touching the order of operations, which
+// is deliberate and covered by the existing suites.
 //
-// Pourquoi TypeScript et pas Solidity, ici. Les autres failles de l'audit
-// se formulent en temps et en etat interne, et vivent en Solidity. F4, non :
-// elle se formule en ORCHESTRATION MULTI-CONTRATS. Il faut un panier de
-// trois ERC-20 distincts dont UN SEUL est piege, un compte qui approuve
-// les trois puis envoie la transaction, et une re-entree qui traverse la
-// frontiere jeton -> pool a l'interieur d'un `transferFrom`. C'est
-// exactement la raison pour laquelle test/README.md loge `addLiquidity` en
-// TypeScript : le contrat de test Solidity serait a la fois l'appelant, le
-// porteur de parts et le declencheur, et la re-entree n'aurait plus rien a
-// franchir. On deploie donc un vrai mock (`MockReentrantBTC`), on lui
-// donne de vraies parts LP, et on regarde le hook partir depuis l'ABI.
+// Why TypeScript and not Solidity, here. The other audit flaws
+// are stated in terms of time and internal state, and live in Solidity. F4 does not:
+// it is stated as a MULTI-CONTRACT ORCHESTRATION. It takes a basket of
+// three distinct ERC-20 of which ONLY ONE is booby-trapped, an account that approves
+// the three then sends the transaction, and a re-entry that crosses
+// the token -> pool boundary inside a `transferFrom`. This is
+// exactly the reason why test/README.md houses `addLiquidity` in
+// TypeScript: the Solidity test contract would be at once the caller, the
+// share holder and the trigger, and the re-entry would have nothing left to
+// cross. We therefore deploy a real mock (`MockReentrantBTC`), give it
+// real LP shares, and watch the hook fire from the ABI.
 //
-// Chaque `it` est en deux temps : le commentaire decrit l'attaque telle
-// qu'elle reussissait, l'assertion epingle le revert exact que la garde
-// produit desormais. Le revert attendu est verifie par son selecteur
-// d'erreur custom (`ReentrancyGuardReentrantCall`, d'OpenZeppelin, exposee
-// par l'ABI du Pool qui en herite), jamais par une correspondance de
-// chaine.
+// Each `it` is in two steps: the comment describes the attack as it
+// used to succeed, the assertion pins the exact revert that the guard
+// now produces. The expected revert is checked by its custom-error
+// selector (`ReentrancyGuardReentrantCall`, from OpenZeppelin, exposed
+// by the ABI of the Pool that inherits it), never by a string
+// match.
 
 import { network } from "hardhat";
 import { describe, it } from "node:test";
@@ -39,7 +39,7 @@ import { encodeFunctionData } from "viem";
 const { viem, networkHelpers } = await network.create();
 
 // ---------------------------------------------------------------------------
-// Constantes du contrat, dupliquees en dur comme dans Pool.swap.test.ts.
+// Contract constants, hard-coded duplicates as in Pool.swap.test.ts.
 // ---------------------------------------------------------------------------
 
 const EPOCH_DURATION = 14400n; // 4 h
@@ -47,34 +47,34 @@ const PRIORITY_WINDOW = 12n;
 const MIN_FEE_NUM = 1n;
 const NOMINAL_FEE_NUM = 5n;
 
-// Amorce par jambe : 100 unites a 8 decimales. Reserves 1:1:1, au centre
-// des bandes (13 %, 53 %).
+// Seed per leg: 100 units at 8 decimals. Reserves 1:1:1, at the centre
+// of the bands (13 %, 53 %).
 const SEED = 100n * 10n ** 8n;
-// Depot de l'attaquant, celui pendant lequel le hook part.
+// The attacker's deposit, the one during which the hook fires.
 const ATTACK_AMOUNT = 10n * 10n ** 8n;
-// Parts LP confiees au jeton piege, pour que la re-entree qu'il tente soit
-// une re-entree QUI AURAIT REUSSI, et non un appel voue a echouer sur un
-// solde vide. Sans elles, le test verifierait la garde sur un chemin que
-// `_burn` aurait de toute facon referme, et ne prouverait rien.
-// Le supply total apres amorcage vaut `3 * SEED` (3e10) ; 1e9 en est une
-// fraction confortable que le deployeur peut ceder sans se vider.
+// LP shares entrusted to the booby-trapped token, so that the re-entry it attempts is
+// a re-entry THAT WOULD HAVE SUCCEEDED, and not a call doomed to fail on an
+// empty balance. Without them, the test would check the guard on a path that
+// `_burn` would have closed anyway, and would prove nothing.
+// The total supply after seeding is `3 * SEED` (3e10); 1e9 is a
+// comfortable fraction that the deployer can hand over without emptying itself.
 const HOOK_SHARES = 10n * 10n ** 8n;
 
 // ---------------------------------------------------------------------------
 // Fixture
 //
-// Trois `MockReentrantBTC` distincts : le constructeur du Pool exige trois
-// adresses non nulles, deux a deux distinctes, a 8 decimales, et distinctes
-// de MRN. Le mock satisfait les quatre gardes. Un seul des trois sera arme ;
-// les deux autres se comportent en ERC-20 ordinaires pendant tout le test,
-// ce qui est le point : la faille tient a UN jeton du panier, pas au panier
-// entier.
+// Three distinct `MockReentrantBTC`: the Pool constructor requires three
+// non-null addresses, pairwise distinct, at 8 decimals, and distinct
+// from MRN. The mock satisfies the four guards. Only one of the three will be armed;
+// the other two behave as ordinary ERC-20s throughout the test,
+// which is the point: the flaw hinges on ONE token of the basket, not on the whole
+// basket.
 //
-// Le jeton arme est celui d'INDEX 0, parce que la boucle de transfert
-// d'`addLiquidity` part de l'index 0 : le hook part donc au tout premier
-// `safeTransferFrom`, quand les trois reserves sont ecrites et qu'aucun
-// jeton n'est encore entre. C'est l'instant le plus incoherent de la
-// fonction, et donc le pire cas.
+// The armed token is the one at INDEX 0, because the transfer loop of
+// `addLiquidity` starts at index 0: the hook therefore fires at the very first
+// `safeTransferFrom`, when the three reserves are written and no
+// token has come in yet. This is the most inconsistent moment of the
+// function, and therefore the worst case.
 // ---------------------------------------------------------------------------
 
 async function deployReentrantFixture() {
@@ -98,15 +98,15 @@ async function deployReentrantFixture() {
 
   const tokens = [t0, t1, t2];
 
-  // Amorcage par le deployeur, hooks au repos (`armed` vaut false a la
-  // construction, donc `transferFrom` se comporte en ERC-20 standard).
+  // Seeding by the deployer, hooks at rest (`armed` is false at
+  // construction, so `transferFrom` behaves as a standard ERC-20).
   for (const token of tokens) {
     await token.write.mint([deployer.account.address, SEED]);
     await token.write.approve([pool.address, SEED]);
   }
   await pool.write.addLiquidity([0n, SEED, 0n]);
 
-  // L'attaquant se finance et approuve les trois jambes.
+  // The attacker funds itself and approves the three legs.
   for (const token of tokens) {
     await token.write.mint([attacker.account.address, ATTACK_AMOUNT * 2n]);
     await token.write.approve([pool.address, ATTACK_AMOUNT * 2n], {
@@ -114,24 +114,24 @@ async function deployReentrantFixture() {
     });
   }
 
-  // Le jeton piege recoit de vraies parts LP : la re-entree qu'il tente
-  // est alors une sortie parfaitement legitime, que seule la garde de
-  // reentrance refuse.
+  // The booby-trapped token receives real LP shares: the re-entry it attempts
+  // is then a perfectly legitimate exit, which only the reentrancy
+  // guard refuses.
   await pool.write.transfer([t0.address, HOOK_SHARES]);
 
   return { deployer, attacker, t0, t1, t2, tokens, mrn, pool };
 }
 
-// Calldata de la sortie que le hook tente : le jeton piege brule ses
-// propres parts et encaisse sa quote-part des trois reserves. `_minOut` a
-// zero sur les trois jambes : on ne veut surtout pas qu'un garde-fou de
-// slippage vienne masquer le revert que le test cherche.
-// `poolAbi` est volontairement typé `any` : le handle rendu par
-// `viem.deployContract` porte l'ABI générée par Hardhat, dont le type exact
-// n'est pas nommable ici sans dupliquer le code généré. C'est la même
-// convention que scripts/attack/_harness.ts sur les handles de contrats.
-// L'ancien `as never` ne compilait pas : il effondrait l'ABI à `never`, donc
-// `functionName` n'avait plus aucun littéral valide à satisfaire.
+// Calldata of the exit that the hook attempts: the booby-trapped token burns its
+// own shares and collects its share of the three reserves. `_minOut` at
+// zero on the three legs: we above all do not want a slippage safeguard
+// to mask the revert that the test is looking for.
+// `poolAbi` is deliberately typed `any`: the handle returned by
+// `viem.deployContract` carries the ABI generated by Hardhat, whose exact type
+// cannot be named here without duplicating the generated code. This is the same
+// convention as scripts/attack/_harness.ts on contract handles.
+// The former `as never` did not compile: it collapsed the ABI to `never`, so
+// `functionName` had no valid literal left to satisfy.
 function removeLiquidityCalldata(poolAbi: any, shares: bigint) {
   return encodeFunctionData({
     abi: poolAbi,
@@ -140,23 +140,23 @@ function removeLiquidityCalldata(poolAbi: any, shares: bigint) {
   });
 }
 
-describe("Pool — F4 reentrance en add-liquidity", async function () {
+describe("Pool: F4 reentrancy in add-liquidity", async function () {
 
   // ---------------------------------------------------------------------------
-  // I] Le mock fait bien ce qu'on lui demande
+  // I] The mock does what it is asked
   //
-  // Deux `it` de mise en place, avant l'attaque. Sans eux, un mock muet
-  // rendrait le test principal vert pour la mauvaise raison : une garde
-  // qui n'a jamais ete sollicitee ne prouve rien.
+  // Two set-up `it`s, before the attack. Without them, a mute mock
+  // would make the main test green for the wrong reason: a guard
+  // that was never exercised proves nothing.
   // ---------------------------------------------------------------------------
 
-  describe("I] Le hook du jeton piege part reellement", function () {
+  describe("I] The hook of the booby-trapped token really fires", function () {
 
-    it("un hook arme sur un appel inoffensif se declenche et laisse addLiquidity passer", async function () {
-      // Controle. Le hook vise `totalSupply()`, une lecture qui ne
-      // re-entre sur rien. Si `addLiquidity` passe ici et echoue dans le
-      // test d'attaque, la difference vient de la CIBLE du hook, donc de
-      // la garde de reentrance, et non du mecanisme du mock.
+    it("a hook armed on a harmless call fires and lets addLiquidity through", async function () {
+      // Control. The hook targets `totalSupply()`, a read that re-enters
+      // nothing. If `addLiquidity` passes here and fails in the
+      // attack test, the difference comes from the TARGET of the hook, hence from
+      // the reentrancy guard, and not from the mock mechanism.
       const { pool, t0, attacker } = await networkHelpers.loadFixture(deployReentrantFixture);
 
       const benign = encodeFunctionData({
@@ -171,42 +171,42 @@ describe("Pool — F4 reentrance en add-liquidity", async function () {
       assert.equal(
         await t0.read.armed(),
         false,
-        "le hook doit s'etre declenche pendant addLiquidity : `armed` est un verrou a un coup, il retombe a false quand il part",
+        "the hook must have fired during addLiquidity: `armed` is a one-shot latch, it drops back to false when it fires",
       );
     });
 
-    it("le jeton piege detient bien les parts LP qui rendraient sa sortie legitime", async function () {
-      // Prealable rendu explicite. Si le jeton n'avait aucune part, la
-      // re-entree du test suivant echouerait sur `_burn` meme sans garde,
-      // et l'assertion sur `ReentrancyGuardReentrantCall` ne dirait rien
-      // de la garde.
+    it("the booby-trapped token does hold the LP shares that would make its exit legitimate", async function () {
+      // Precondition made explicit. If the token had no shares, the
+      // re-entry of the next test would fail on `_burn` even without a guard,
+      // and the assertion on `ReentrancyGuardReentrantCall` would say nothing
+      // about the guard.
       const { pool, t0 } = await networkHelpers.loadFixture(deployReentrantFixture);
 
       const shares = await pool.read.balanceOf([t0.address]);
       assert.equal(
         shares,
         HOOK_SHARES,
-        `le jeton piege detient ${shares} parts LP, attendu ${HOOK_SHARES} : sans elles, la re-entree echouerait pour une raison etrangere a la garde`,
+        `the booby-trapped token holds ${shares} LP shares, expected ${HOOK_SHARES}: without them, the re-entry would fail for a reason unrelated to the guard`,
       );
     });
   });
 
   // ---------------------------------------------------------------------------
-  // II] L'attaque F4
+  // II] The F4 attack
   // ---------------------------------------------------------------------------
 
-  describe("II] La re-entree sur removeLiquidity depuis addLiquidity", function () {
+  describe("II] The re-entry on removeLiquidity from addLiquidity", function () {
 
-    it("la re-entree reverte avec ReentrancyGuardReentrantCall", async function () {
-      // L'attaque, jouee telle quelle. L'attaquant depose ; au premier
-      // `safeTransferFrom`, le jeton piege rappelle `removeLiquidity`
-      // alors que le pool a deja credite ses trois reserves et n'a
-      // encaisse aucun jeton. Avant le correctif, cette sortie
-      // reussissait et le jeton repartait avec une quote-part de
-      // reserves gonflees par un depot pas encore paye. Le hook du mock
-      // fait remonter les donnees de revert telles quelles, donc c'est
-      // bien le selecteur de la garde qui atteint la transaction
-      // exterieure.
+    it("the re-entry reverts with ReentrancyGuardReentrantCall", async function () {
+      // The attack, played out as is. The attacker deposits; at the first
+      // `safeTransferFrom`, the booby-trapped token calls back `removeLiquidity`
+      // while the pool has already credited its three reserves and has
+      // collected no token. Before the fix, this exit
+      // succeeded and the token left with a share of
+      // reserves inflated by a deposit not yet paid. The mock's hook
+      // bubbles the revert data up as is, so it is
+      // indeed the guard's selector that reaches the outer
+      // transaction.
       const { pool, t0, attacker } = await networkHelpers.loadFixture(deployReentrantFixture);
 
       await t0.write.armReentrancy([
@@ -221,12 +221,12 @@ describe("Pool — F4 reentrance en add-liquidity", async function () {
       );
     });
 
-    it("le depot entier est annule : le jeton piege ne garde aucune part supplementaire", async function () {
-      // La consequence comptable de la garde. Le revert remonte jusqu'a
-      // la transaction exterieure, donc RIEN n'est engage : ni les parts
-      // frappees a l'attaquant, ni les reserves ecrites, ni la sortie du
-      // jeton piege. C'est ce que l'atomicite doit garantir, et c'est ce
-      // que la faille cassait.
+    it("the whole deposit is cancelled: the booby-trapped token keeps no additional share", async function () {
+      // The accounting consequence of the guard. The revert bubbles up to
+      // the outer transaction, so NOTHING is committed: neither the shares
+      // minted to the attacker, nor the reserves written, nor the exit of the
+      // booby-trapped token. This is what atomicity must guarantee, and this is
+      // what the flaw broke.
       const { pool, t0, attacker } = await networkHelpers.loadFixture(deployReentrantFixture);
 
       await t0.write.armReentrancy([
@@ -241,15 +241,15 @@ describe("Pool — F4 reentrance en add-liquidity", async function () {
       assert.equal(
         shares,
         HOOK_SHARES,
-        `le jeton piege detient ${shares} parts apres l'attaque annulee, attendu ${HOOK_SHARES} inchangees : le revert doit avoir tout defait`,
+        `the booby-trapped token holds ${shares} shares after the cancelled attack, expected ${HOOK_SHARES} unchanged: the revert must have undone everything`,
       );
     });
 
-    it("une sortie ordinaire, hors re-entree, reste possible", async function () {
-      // La contrepartie indispensable : `nonReentrant` sur
-      // `removeLiquidity` ne doit pas fermer la porte de sortie, qui
-      // reste ouverte meme en pause. Le verrou ne mord que pendant
-      // l'appel d'un AUTRE point d'entree du pool.
+    it("an ordinary exit, outside any re-entry, remains possible", async function () {
+      // The indispensable counterpart: `nonReentrant` on
+      // `removeLiquidity` must not close the exit door, which
+      // stays open even when paused. The lock bites only during
+      // the call of ANOTHER entry point of the pool.
       const { pool, t0, deployer } = await networkHelpers.loadFixture(deployReentrantFixture);
 
       const before = await t0.read.balanceOf([deployer.account.address]);
@@ -258,7 +258,7 @@ describe("Pool — F4 reentrance en add-liquidity", async function () {
 
       assert.ok(
         after > before,
-        `le solde du sortant vaut ${after} apres removeLiquidity contre ${before} avant : une sortie autonome doit toujours rendre des jetons, la garde ne verrouille que la re-entree`,
+        `the leaver's balance is ${after} after removeLiquidity against ${before} before: a standalone exit must always return tokens, the guard locks only the re-entry`,
       );
     });
   });

@@ -7,35 +7,35 @@ import {MRN} from "../contracts/MRN.sol";
 import {MockWrappedBTC} from "../contracts/MockWrappedBTC.sol";
 import {Auction} from "../contracts/Auction.sol";
 
-// Suite de non-regression des trois failles d'audit portees par
-// Auction.sol : F1 (brique definitive de l'enchere), F2 (settle nomme le
-// mauvais gagnant), F3 (capture du mandat au prix plancher par reglement
-// anticipe).
+// Non-regression suite for the three audit findings carried by
+// Auction.sol: F1 (permanent auction brick), F2 (settle names the
+// wrong winner), F3 (mandate capture at the floor price by early
+// settlement).
 //
-// Pourquoi du Solidity et pas du TypeScript, ici. Les trois failles se
-// formulent en TEMPS et en ETAT INTERNE, pas en parcours utilisateur. F1
-// exige de faire tourner deux epochs entieres (8 heures de temps de
-// chaine) entre deux mises pour perimer un `pendingEpoch` ; F3 exige de
-// se poser a la SECONDE, de part et d'autre de `startOfEpoch(sellingEpoch
-// - 1) + auctionWindow` ; F2 ne s'observe que sur un etat ou
-// `pendingBidder` et `highBidder` DIFFERENT, etat qu'aucun parcours
-// nominal ne produit. `vm.warp` est le bon outil pour les trois, et
-// forge-std donne en prime l'assertion par selecteur avec arguments
-// encodes (`WindowStillOpen(uint256)`), qu'une correspondance de chaine
-// ne remplacerait pas. Le parcours reseau des encheres (approve MRN,
-// transferFrom, lecture des events) reste couvert par
-// test/Auction.test.ts, conformement au partage decrit dans
+// Why Solidity and not TypeScript, here. The three findings are
+// stated in TIME and INTERNAL STATE, not in user journeys. F1
+// requires running two full epochs (8 hours of chain time) between
+// two bids to expire a `pendingEpoch`; F3 requires landing on the
+// exact SECOND, on either side of `startOfEpoch(sellingEpoch
+// - 1) + auctionWindow`; F2 is only observable on a state where
+// `pendingBidder` and `highBidder` DIFFER, a state no nominal journey
+// produces. `vm.warp` is the right tool for all three, and forge-std
+// adds assertion by selector with encoded arguments
+// (`WindowStillOpen(uint256)`), which a string match could not
+// replace. The network journey of the auctions (approve MRN,
+// transferFrom, event reads) stays covered by
+// test/Auction.test.ts, per the split described in
 // test/README.md.
 //
-// Chaque test est en deux temps : le commentaire decrit l'attaque TELLE
-// QU'ELLE REUSSISSAIT avant le correctif, et l'assertion epingle ce que
-// le contrat fait desormais.
+// Each test has two parts: the comment describes the attack AS IT
+// SUCCEEDED before the fix, and the assertion pins what the contract
+// does now.
 //
-// La fixture est duplique depuis contracts/Auction.t.sol plutot que
-// partagee par heritage : ce fichier doit pouvoir bouger sans faire
-// bouger la suite fonctionnelle, et la convention du projet prefere la
-// duplication d'une fixture courte a un couplage entre fichiers de test
-// (cf. test/README.md).
+// The fixture is duplicated from contracts/Auction.t.sol rather than
+// shared by inheritance: this file must be free to move without
+// moving the functional suite, and the project convention prefers
+// duplicating a short fixture to coupling test files together
+// (see test/README.md).
 
 abstract contract AuctionSecurityTestBase is Test {
 
@@ -52,14 +52,14 @@ abstract contract AuctionSecurityTestBase is Test {
   uint256 internal constant BID_SILENCE = 60;
   uint256 internal constant MIN_OPENING_BID = 10e18;
 
-  // Premiere mise, au-dessus de MIN_OPENING_BID et sous la hausse de
-  // +10 % (11 MRN), meme convention que contracts/Auction.t.sol.
+  // First bid, above MIN_OPENING_BID and below the +10 % raise (11 MRN),
+  // same convention as contracts/Auction.t.sol.
   uint256 internal constant FIRST_BID = 10.5e18;
 
-  // Amorce du pool par jambe. `_settle` appelle `pool.notifyRent`, qui
-  // n'entre dans sa branche nominale que si `totalSupply() >
-  // MINIMUM_LIQUIDITY` : sans amorce, le chemin de reglement nominal ne
-  // serait pas celui de la production.
+  // Seed the pool per leg. `_settle` calls `pool.notifyRent`, which only
+  // enters its nominal branch if `totalSupply() > MINIMUM_LIQUIDITY`:
+  // without seeding, the nominal settlement path would not be the
+  // production one.
   uint256 internal constant SEED_PER_LEG = 1000e8;
 
   address internal constant BIDDER_A = address(uint160(0xA11CE));
@@ -107,75 +107,75 @@ abstract contract AuctionSecurityTestBase is Test {
     auction.placeBid(amount);
   }
 
-  // Premier instant de l'epoch `epoch`.
+  // First instant of epoch `epoch`.
   function _warpToEpoch(uint256 epoch) internal {
     vm.warp(pool.GENESIS() + epoch * EPOCH_DURATION);
   }
 
-  // Instant EXACT de fermeture de la fenetre d'enchere du mandat
-  // `sellingEpoch`, c'est-a-dire la premiere seconde ou `settle()` est
-  // accepte et ou `placeBid` ne l'est plus. Les deux gardes lisent la
-  // MEME expression, l'une en `<`, l'autre en `>=` : les deux phases
-  // sont disjointes et sans trou.
+  // EXACT instant the bidding window of mandate `sellingEpoch`
+  // closes, i.e. the first second where `settle()` is accepted and
+  // `placeBid` is not. Both guards read the SAME expression, one
+  // with `<`, the other with `>=`: the two phases are disjoint and
+  // gapless.
   function _closesAt(uint256 sellingEpoch) internal view returns (uint256) {
     return pool.GENESIS() + (sellingEpoch - 1) * EPOCH_DURATION + AUCTION_WINDOW;
   }
 }
 
 // ---------------------------------------------------------------------------
-// F3 — Capture du mandat au prix plancher par reglement anticipe
+// F3: Mandate capture at the floor price by early settlement
 //
-// L'attaque telle qu'elle reussissait : `settle()` n'avait AUCUNE garde
-// temporelle. A la premiere seconde de la fenetre, un attaquant posait
-// `placeBid(minOpeningBid)` puis `settle()` dans la MEME transaction. Il
-// devenait gestionnaire du mandat suivant au prix plancher, et plus
-// personne ne pouvait surencherir utilement : un second `settle` sur la
-// meme epoch heurtait `Pool.ManagerAlreadySet`. Le commentaire du contrat
-// reconnaissait la garde « A4 » comme un FIXME non implemente.
+// The attack as it succeeded: `settle()` had NO time guard. In the
+// first second of the window, an attacker placed
+// `placeBid(minOpeningBid)` then `settle()` in the SAME transaction.
+// They became manager of the next mandate at the floor price, and no
+// one could usefully outbid them: a second `settle` on the same
+// epoch hit `Pool.ManagerAlreadySet`. The contract comment
+// acknowledged the guard "A4" as an unimplemented FIXME.
 // ---------------------------------------------------------------------------
 
 contract AuctionEarlySettleTest is AuctionSecurityTestBase {
 
   function test_SettleAtTheFirstSecondOfTheWindowRevertsWindowStillOpen() public {
-    // Le snipe, joue tel quel : mise plancher a la premiere seconde,
-    // reglement immediat.
+    // The snipe, played as is: floor bid in the first second, immediate
+    // settlement.
     _warpToEpoch(0);
     _bidAs(BIDDER_A, MIN_OPENING_BID);
 
-    // L'erreur porte son argument : l'appelant apprend QUAND il pourra
-    // revenir, ce qu'un revert nu ne dirait pas. On l'encode en entier
-    // plutot que de se contenter du selecteur, parce que c'est
-    // precisement cette valeur qui separe les deux phases.
+    // The error carries its argument: the caller learns WHEN they can come
+    // back, which a bare revert would not say. Encode it in full rather than
+    // settling for the selector, because this exact value is what separates
+    // the two phases.
     vm.expectRevert(abi.encodeWithSelector(Auction.WindowStillOpen.selector, _closesAt(1)));
     auction.settle();
   }
 
   function test_TheSnipedMandateStaysUnassignedDuringTheWindow() public {
-    // La consequence utile de la garde, dite du cote du Pool : le mandat
-    // reste libre. Avant F3, `managerOf[1]` valait deja l'attaquant a cet
-    // instant et le mandat etait ferme pour de bon.
+    // The useful consequence of the guard, seen from the Pool side: the
+    // mandate stays free. Before F3, `managerOf[1]` already equalled the
+    // attacker at that instant and the mandate was closed for good.
     _warpToEpoch(0);
     _bidAs(BIDDER_A, MIN_OPENING_BID);
 
     try auction.settle() {
-      revert("le settle anticipe aurait du reverter");
+      revert("the early settle should have reverted");
     } catch {}
 
     assertEq(
       pool.managerOf(1),
       address(0),
-      "F3 : pendant la fenetre, aucun gestionnaire ne doit etre nomme, sinon la surenchere devient inutile"
+      "F3: during the window, no manager must be named, otherwise the overbid becomes useless"
     );
   }
 
   function test_AnOutbidRemainsPossibleAfterAFailedSnipe() public {
-    // Le fond de la faille : ce que le snipe volait, c'etait la
-    // CONTESTABILITE du mandat. Apres la tentative echouee, un second
-    // encherisseur doit encore pouvoir passer devant.
+    // The heart of the flaw: what the snipe stole was the CONTESTABILITY
+    // of the mandate. After the failed attempt, a second bidder must still
+    // be able to get ahead.
     _warpToEpoch(0);
     _bidAs(BIDDER_A, MIN_OPENING_BID);
     try auction.settle() {
-      revert("le settle anticipe aurait du reverter");
+      revert("the early settle should have reverted");
     } catch {}
 
     _bidAs(BIDDER_B, MIN_OPENING_BID * 11 / 10);
@@ -183,15 +183,15 @@ contract AuctionEarlySettleTest is AuctionSecurityTestBase {
     assertEq(
       auction.highBidder(),
       BIDDER_B,
-      "F3 : la surenchere doit encore pouvoir passer devant apres un snipe manque"
+      "F3: the overbid must still be able to go ahead after a missed snipe"
     );
   }
 
   function test_SettleIsAcceptedAtTheExactSecondTheWindowCloses() public {
-    // La contrepartie, sans laquelle la garde serait un verrou et non un
-    // ordonnancement : a la seconde EXACTE de fermeture, le reglement
-    // passe. La frontiere est inclusive cote settle (`>=`) et exclusive
-    // cote placeBid (`<`), donc sans trou ni recouvrement.
+    // The counterpart, without which the guard would be a lock and not an
+    // ordering: at the EXACT closing second, settlement goes through. The
+    // boundary is inclusive on the settle side (`>=`) and exclusive on the
+    // placeBid side (`<`), so no gap and no overlap.
     _warpToEpoch(0);
     _bidAs(BIDDER_A, FIRST_BID);
 
@@ -201,14 +201,14 @@ contract AuctionEarlySettleTest is AuctionSecurityTestBase {
     assertEq(
       pool.managerOf(1),
       BIDDER_A,
-      "F3 : a la seconde de fermeture, le reglement doit nommer le gagnant de l'enchere"
+      "F3: at the closing second, settlement must name the auction winner"
     );
   }
 
   function test_PlaceBidIsRefusedAtTheExactSecondTheWindowCloses() public {
-    // L'autre moitie de la frontiere. Si `placeBid` etait encore accepte
-    // ici, les deux phases se recouvriraient d'une seconde et le snipe
-    // redeviendrait possible dans cet interstice.
+    // The other half of the boundary. If `placeBid` were still accepted
+    // here, the two phases would overlap by one second and the snipe would
+    // become possible again in that gap.
     _warpToEpoch(0);
     _bidAs(BIDDER_A, FIRST_BID);
 
@@ -219,23 +219,23 @@ contract AuctionEarlySettleTest is AuctionSecurityTestBase {
 }
 
 // ---------------------------------------------------------------------------
-// F1 — Brique definitive de l'enchere
+// F1: Permanent auction brick
 //
-// L'attaque telle qu'elle reussissait : `sellingEpoch` n'est jamais ecrit
-// qu'avec `currentEpoch() + 1`. Un `pendingEpoch` capture par la
-// reinitialisation de `placeBid` est donc TOUJOURS <= `currentEpoch()`.
-// `_settle` appelait `pool.setManager(pendingEpoch, ...)`, le Pool exige
-// `_epoch > currentEpoch()`, et le revert `EpochAlreadyStarted` arrivait
-// AVANT la remise a zero du slot en fin de fonction. Le slot n'etait donc
-// jamais purge : chaque `settle()` ulterieur rejouait le meme revert. Le
-// resultat n'etait pas une gene, c'etait la mort du mecanisme — plus
-// aucun mandat nomme, plus aucune rente versee aux LP, et les MRN du
-// gagnant capture immobilises sans aucun chemin de sortie, `refunds`
-// n'ayant jamais ete credite pour lui.
+// The attack as it succeeded: `sellingEpoch` is only ever written
+// with `currentEpoch() + 1`. A `pendingEpoch` captured by the reset
+// in `placeBid` is therefore ALWAYS <= `currentEpoch()`. `_settle`
+// called `pool.setManager(pendingEpoch, ...)`, the Pool requires
+// `_epoch > currentEpoch()`, and the `EpochAlreadyStarted` revert
+// came BEFORE the slot was zeroed at the end of the function. The
+// slot was never purged: every later `settle()` replayed the same
+// revert. The result was not a nuisance, it was the death of the
+// mechanism: no mandate named, no rent paid to LPs, and the captured
+// winner's MRN frozen with no exit path, `refunds` never having
+// been credited for them.
 //
-// La fixture commune aux tests de cette section : A gagne l'enchere du
-// mandat 1, personne ne regle, deux epochs passent, B ouvre l'enchere du
-// mandat 3 et capture A dans le slot pending.
+// The fixture shared by the tests of this section: A wins the auction
+// for mandate 1, nobody settles, two epochs pass, B opens the auction
+// for mandate 3 and captures A in the pending slot.
 // ---------------------------------------------------------------------------
 
 abstract contract ExpiredMandateFixture is AuctionSecurityTestBase {
@@ -244,30 +244,30 @@ abstract contract ExpiredMandateFixture is AuctionSecurityTestBase {
 
   function _stageExpiredPending() internal {
     _warpToEpoch(0);
-    _bidAs(BIDDER_A, FIRST_BID); // enchere du mandat 1, A en tete
+    _bidAs(BIDDER_A, FIRST_BID); // auction of mandate 1, A leads
 
-    _warpToEpoch(2); // le mandat 1 a demarre ET fini sans reglement
-    _bidAs(BIDDER_B, B_BID); // reinitialisation : capture de A dans le pending
+    _warpToEpoch(2); // mandate 1 started AND ended without settlement
+    _bidAs(BIDDER_B, B_BID); // reset: A captured in the pending
   }
 }
 
 contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
 
   function test_TheCaptureRecordsTheExpiredMandate() public {
-    // Prealable rendu explicite : sans lui, les tests suivants
-    // passeraient sur un etat qui n'est pas celui qu'ils croient poser.
+    // Explicit precondition: without it, the following tests would pass on
+    // a state other than the one they believe they set up.
     _stageExpiredPending();
 
     assertEq(
       auction.pendingEpoch(),
       1,
-      "fixture : le slot pending doit porter le mandat 1, perime depuis deux epochs"
+      "fixture: the pending slot must carry mandate 1, stale for two epochs"
     );
   }
 
   function test_ExpiredSettlementRefundsTheCapturedBidder() public {
-    // LA verite de F1. Avant, ce MRN etait piege pour toujours : ni
-    // reglable, ni remboursable, ni ecrasable sans se perdre.
+    // THE truth of F1. Before, this MRN was trapped forever: neither
+    // settleable, nor refundable, nor overwritable without being lost.
     _stageExpiredPending();
 
     auction.settle();
@@ -275,16 +275,16 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       auction.refunds(BIDDER_A),
       FIRST_BID,
-      "F1 : le gagnant d'un mandat perime doit recuperer l'integralite de sa mise, le mandat est perdu, pas l'argent"
+      "F1: the winner of a stale mandate must recover their whole bid, the mandate is lost, not the money"
     );
   }
 
   function test_ExpiredSettlementCreditsNothingToTheLiveHighBidder() public {
-    // LA verite de F2, observee sur le seul etat qui la distingue : le
-    // pending appartient a A, l'enchere vivante est menee par B. Avant,
-    // `settle()` passait `highBidder` a `_settle`, donc B — c'etait B
-    // qui devenait gestionnaire du mandat de A. Corriger F1 sans F2
-    // aurait transforme la brique en vol de mandat.
+    // THE truth of F2, observed on the only state that distinguishes it:
+    // the pending belongs to A, the live auction is led by B. Before,
+    // `settle()` passed `highBidder` to `_settle`, so B became manager of
+    // A's mandate. Fixing F1 without F2 would have turned the brick into
+    // mandate theft.
     _stageExpiredPending();
 
     auction.settle();
@@ -292,13 +292,13 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       auction.refunds(BIDDER_B),
       0,
-      "F2 : le meneur de l'enchere COURANTE n'a rien a voir avec le mandat perime, il ne doit rien recevoir"
+      "F2: the leader of the CURRENT auction has nothing to do with the stale mandate, they must receive nothing"
     );
   }
 
   function test_ExpiredSettlementPurgesThePendingSlot() public {
-    // La deuxieme moitie de F1 : la purge. Sans elle, le slot resterait
-    // occupe et le prochain reglement rejouerait le meme chemin.
+    // The second half of F1: the purge. Without it, the slot would stay
+    // occupied and the next settlement would replay the same path.
     _stageExpiredPending();
 
     auction.settle();
@@ -306,14 +306,14 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       auction.pendingEpoch(),
       0,
-      "F1 : le slot pending doit etre purge, sinon la brique se reconstitue au reglement suivant"
+      "F1: the pending slot must be purged, otherwise the brick reforms at the next settlement"
     );
   }
 
   function test_ExpiredSettlementLeavesTheLiveAuctionUntouched() public {
-    // L'enchere en cours n'est PAS collateralement annulee : le mandat 3
-    // reste dispute. C'est ce qui distingue "un mandat perdu" de "le
-    // mecanisme mort".
+    // The ongoing auction is NOT collaterally cancelled: mandate 3 stays
+    // contested. This is what distinguishes "a lost mandate" from "the dead
+    // mechanism".
     _stageExpiredPending();
 
     auction.settle();
@@ -321,13 +321,13 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       auction.highBidder(),
       BIDDER_B,
-      "F1 : le reglement d'un mandat perime ne doit pas toucher l'enchere vivante"
+      "F1: settling a stale mandate must not touch the live auction"
     );
   }
 
   function test_ExpiredSettlementNominatesNobody() public {
-    // Le mandat perime tourne sans gestionnaire, au tarif nominal. C'est
-    // la degradation acceptee, et elle est bornee a UNE epoch.
+    // The expired mandate runs without a manager, at the nominal rate. This
+    // is the accepted degradation, and it is bounded to ONE epoch.
     _stageExpiredPending();
 
     auction.settle();
@@ -335,14 +335,14 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       pool.managerOf(1),
       address(0),
-      "F1 : un mandat perime ne nomme personne, il tourne au tarif nominal"
+      "F1: a stale mandate names nobody, it runs at the nominal fee"
     );
   }
 
   function test_ExpiredSettlementBurnsNothing() public {
-    // Rien n'est brule : l'argent revient integralement a son
-    // proprietaire, sans prelevement de 30 %. Un burn partiel rendrait
-    // le remboursement mensonger.
+    // Nothing is burned: the money returns in full to its owner, with
+    // no 30 % levy. A partial burn would make the refund
+    // misleading.
     _stageExpiredPending();
     uint256 supplyBefore = mrn.totalSupply();
 
@@ -351,14 +351,14 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       mrn.totalSupply(),
       supplyBefore,
-      "F1 : aucun MRN ne doit etre brule sur un mandat perime, la mise est rendue entiere"
+      "F1: no MRN must be burned on a stale mandate, the bid is refunded in full"
     );
   }
 
   function test_ExpiredSettlementPaysNoRent() public {
-    // Pas de rente non plus : les LP ne sont pas payes pour un mandat
-    // qui n'a jamais existe, et le pool ne recoit pas de MRN qu'il
-    // devrait ensuite streamer sans contrepartie.
+    // No rent either: LPs are not paid for a mandate that never existed,
+    // and the pool does not receive MRN that it would then have to stream
+    // with no counterpart.
     _stageExpiredPending();
     uint256 poolBefore = mrn.balanceOf(address(pool));
 
@@ -367,14 +367,14 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       mrn.balanceOf(address(pool)),
       poolBefore,
-      "F1 : aucun loyer ne doit partir au pool sur un mandat perime"
+      "F1: no rent must go to the pool on a stale mandate"
     );
   }
 
   function test_ExpiredSettlementEmitsSettlementExpired() public {
-    // L'evenement dedie : un indexeur doit pouvoir distinguer "mandat
-    // perdu, mise rendue" d'un `Settled` ordinaire. Sans lui, la
-    // difference ne se lirait que par l'absence d'un evenement.
+    // The dedicated event: an indexer must be able to tell "mandate lost,
+    // bid returned" from an ordinary `Settled`. Without it, the difference
+    // would only be readable from the absence of an event.
     _stageExpiredPending();
 
     vm.expectEmit(true, true, false, true, address(auction));
@@ -383,8 +383,8 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
   }
 
   function test_TheRefundedBidderCanActuallyWithdraw() public {
-    // Le credit ne vaut que s'il est tirable : c'est le bout du chemin
-    // de sortie que F1 avait supprime.
+    // The credit is only worth something if it can be pulled: this is the
+    // end of the exit path that F1 had removed.
     _stageExpiredPending();
     auction.settle();
 
@@ -395,54 +395,54 @@ contract AuctionExpiredSettlementTest is ExpiredMandateFixture {
     assertEq(
       mrn.balanceOf(BIDDER_A) - before,
       FIRST_BID,
-      "F1 : le remboursement doit etre reellement tirable par withdrawRefund"
+      "F1: the refund must be actually withdrawable via withdrawRefund"
     );
   }
 
   function test_TheAuctionSurvivesTheExpiredMandate() public {
-    // La preuve de vie : apres le mandat perdu, le mandat suivant se
-    // regle normalement. Avant, ce reglement etait impossible pour
-    // toujours.
+    // The proof of life: after the lost mandate, the next mandate
+    // settles normally. Before, this settlement was impossible for
+    // good.
     _stageExpiredPending();
     auction.settle();
 
-    vm.warp(_closesAt(3)); // fermeture de la fenetre du mandat 3
+    vm.warp(_closesAt(3)); // close of the mandate 3 window
     auction.settle();
 
     assertEq(
       pool.managerOf(3),
       BIDDER_B,
-      "F1 : apres un mandat perdu, l'enchere doit continuer a nommer les mandats suivants"
+      "F1: after a lost mandate, the auction must keep naming the following mandates"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// F1 (suite) — Le remboursement doit etre A UN COUP
+// F1 (continued): The refund must be ONE-SHOT
 //
-// Defaut trouve a la RELECTURE du correctif F1, pas dans le contrat
-// d'origine : c'est la correction elle-meme qui l'avait ouvert. La
-// branche de capture de `settle()` ecrivait les trois champs `pending*`
-// mais laissait `highBid` / `highBidder` en place. Sur un `sellingEpoch`
-// perime — le scenario meme de F1, le bot n'a pas regle et l'epoch a
-// tourne — chaque `settle()` recapturait donc la MEME enchere vive,
-// tombait dans la branche perimee, et creditait `refunds[A] += highBid`
-// une fois DE PLUS. Permissionless et rejouable a l'infini : n'importe
-// qui vidait le MRN de l'Auction en payant le gaz, et l'invariant de
-// solvabilite `balanceOf(auction) == somme(refunds) + pendingAmount +
-// highBid` sautait des le deuxieme appel.
+// Defect found on REVIEW of the F1 fix, not in the original contract:
+// the correction itself opened it. The capture branch of `settle()`
+// wrote the three `pending*` fields but left `highBid` / `highBidder`
+// in place. On an expired `sellingEpoch` (the very scenario of F1: the
+// bot did not settle and the epoch rolled over), every `settle()`
+// therefore recaptured the SAME live auction, fell into the expired
+// branch, and credited `refunds[A] += highBid` ONE MORE time.
+// Permissionless and replayable forever: anyone could drain the
+// Auction's MRN by paying gas, and the solvency invariant
+// `balanceOf(auction) == sum(refunds) + pendingAmount +
+// highBid` broke on the second call.
 //
-// La capture DEPLACE desormais l'enchere vive dans le slot pending au
-// lieu de la copier. C'est la meme discipline que la reinitialisation de
-// `placeBid`, qui remet `highBid` a zero apres avoir capture.
+// The capture now MOVES the live auction into the pending slot instead
+// of copying it. This is the same discipline as the reset in
+// `placeBid`, which zeroes `highBid` after capturing.
 // ---------------------------------------------------------------------------
 
 contract AuctionExpiredSettlementIsOneShotTest is AuctionSecurityTestBase {
 
-  // Enchere gagnee par A pour le mandat 1, personne ne regle, deux epochs
-  // passent. Le slot pending est VIDE — c'est ce qui distingue cet etat
-  // de celui d'`ExpiredMandateFixture` : ici, c'est `settle()` lui-meme
-  // qui capture, et non une reinitialisation de `placeBid`.
+  // Auction won by A for mandate 1, nobody settles, two epochs pass. The
+  // pending slot is EMPTY: this is what distinguishes this state from
+  // `ExpiredMandateFixture`: here `settle()` itself captures, not a reset
+  // in `placeBid`.
   function _stageStaleLiveAuction() internal {
     _warpToEpoch(0);
     _bidAs(BIDDER_A, FIRST_BID);
@@ -450,21 +450,21 @@ contract AuctionExpiredSettlementIsOneShotTest is AuctionSecurityTestBase {
   }
 
   function test_TheStaleAuctionIsCapturedFromAnEmptyPendingSlot() public {
-    // Prealable rendu explicite : sans lui, les tests suivants
-    // porteraient sur le chemin d'`ExpiredMandateFixture`, pas sur
-    // celui-ci.
+    // Explicit precondition: without it, the following tests would
+    // run on the `ExpiredMandateFixture` path, not on
+    // this one.
     _stageStaleLiveAuction();
 
     assertEq(
       auction.pendingEpoch(),
       0,
-      "fixture : le slot pending doit etre vide, c'est settle() qui doit capturer"
+      "fixture: the pending slot must be empty, it is settle() that must capture"
     );
   }
 
   function test_ASecondSettleCannotRefundTheSameBidTwice() public {
-    // LA verite : le remboursement est a un coup. Avant le durcissement,
-    // `refunds[A]` valait 2 * FIRST_BID apres ce deuxieme appel.
+    // THE truth: the refund is one-shot. Before the hardening,
+    // `refunds[A]` equalled 2 * FIRST_BID after this second call.
     _stageStaleLiveAuction();
     auction.settle();
 
@@ -473,13 +473,13 @@ contract AuctionExpiredSettlementIsOneShotTest is AuctionSecurityTestBase {
     assertEq(
       auction.refunds(BIDDER_A),
       FIRST_BID,
-      "F1 : un mandat perime ne doit etre rembourse qu'une fois, sinon settle() est une pompe a MRN"
+      "F1: a stale mandate must be refunded only once, otherwise settle() is an MRN pump"
     );
   }
 
   function test_TheSecondSettleFindsNothingLeftToSettle() public {
-    // Le mecanisme qui ferme la pompe, epingle directement : la capture
-    // a VIDE l'enchere vive, il ne reste donc plus rien a recapturer.
+    // The mechanism that closes the pump, pinned directly: the capture
+    // EMPTIES the live auction, so nothing is left to recapture.
     _stageStaleLiveAuction();
     auction.settle();
 
@@ -488,10 +488,10 @@ contract AuctionExpiredSettlementIsOneShotTest is AuctionSecurityTestBase {
   }
 
   function test_TheSolvencyInvariantHoldsAfterTheExpiredRefund() public {
-    // L'invariant de solvabilite de test/Auction.invariant.t.sol, verifie
-    // ici sur le chemin exact que le correctif F1 a ouvert :
-    // `balanceOf(auction) == somme(refunds) + pendingAmount + highBid`.
-    // Un double comptage cote passif le casse immediatement.
+    // The solvency invariant of test/Auction.invariant.t.sol, checked here
+    // on the exact path the F1 fix opened:
+    // `balanceOf(auction) == sum(refunds) + pendingAmount + highBid`.
+    // Double counting on the liability side breaks it immediately.
     _stageStaleLiveAuction();
     auction.settle();
 
@@ -503,51 +503,51 @@ contract AuctionExpiredSettlementIsOneShotTest is AuctionSecurityTestBase {
     assertEq(
       mrn.balanceOf(address(auction)),
       owed,
-      "F1 : le solde MRN de l'Auction doit couvrir exactement ses obligations, ni plus ni moins"
+      "F1: the Auction MRN balance must exactly cover its obligations, no more, no less"
     );
   }
 
   function test_TheCaptureEmptiesTheLiveAuction() public {
-    // Le detail de mecanique dont depend tout ce qui precede, dit une
-    // fois pour lui-meme : la capture DEPLACE, elle ne copie pas.
+    // The mechanical detail on which everything above depends, stated once
+    // for itself: the capture MOVES, it does not copy.
     _stageStaleLiveAuction();
     auction.settle();
 
     assertEq(
       auction.highBidder(),
       address(0),
-      "F1 : la capture doit vider l'enchere vive, sinon le meme montant se recapture indefiniment"
+      "F1: the capture must empty the live auction, otherwise the same amount is recaptured forever"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// F1 (suite) — Un mandat DEJA POURVU n'est pas une brique non plus
+// F1 (continued): An ALREADY FILLED mandate is not a brick either
 //
-// Deuxieme defaut trouve a la relecture. `_settle` n'interceptait que
-// `pendingEpoch <= currentEpoch()`. Restait un second chemin vers
-// `pool.setManager` qui revert : une epoch STRICTEMENT FUTURE mais dont
-// `managerOf` est deja ecrit. F6 borne l'owner a `currentEpoch() + 1`
-// mais ne lui interdit pas cette epoch-la : un pool amorce dont l'owner a
-// nomme le mandat suivant AVANT `setAuction` produit exactement cet etat,
-// et l'enchere peut tres bien avoir vendu la meme epoch. `_settle`
-// revertait alors `ManagerAlreadySet` avant la purge, et le MRN du
-// gagnant restait bloque jusqu'a ce que l'epoch tourne — la brique de
-// F1, en version bornee dans le temps mais avec le meme mecanisme.
+// Second defect found on review. `_settle` only intercepted
+// `pendingEpoch <= currentEpoch()`. A second path to
+// `pool.setManager` that reverts remained: a STRICTLY FUTURE epoch
+// whose `managerOf` is already written. F6 bounds the owner to
+// `currentEpoch() + 1` but does not forbid that epoch: a seeded pool
+// whose owner named the next mandate BEFORE `setAuction` produces
+// exactly this state, and the auction may well have sold the same
+// epoch. `_settle` then reverted `ManagerAlreadySet` before the
+// purge, and the winner's MRN stayed blocked until the epoch
+// rolled over: the F1 brick, time-bounded but with the same mechanism.
 //
-// La branche perimee couvre desormais les deux cas : un mandat qu'on ne
-// peut pas attribuer est rembourse, quelle qu'en soit la raison. C'est ce
-// qui rend `Pool.ManagerAlreadySet` reellement inatteignable depuis le
-// chemin de l'enchere, l'affirmation sur laquelle repose la reecriture de
-// test/Auction.invariant.t.sol.
+// The expired branch now covers both cases: a mandate that cannot
+// be assigned is refunded, whatever the reason. This is what makes
+// `Pool.ManagerAlreadySet` truly unreachable from the auction path,
+// the claim on which the rewrite of test/Auction.invariant.t.sol
+// rests.
 // ---------------------------------------------------------------------------
 
 contract AuctionAlreadyNominatedMandateTest is AuctionSecurityTestBase {
 
-  // A gagne l'enchere du mandat 1, mais le mandat 1 a deja un
-  // gestionnaire. On l'ecrit par la voie de l'enchere elle-meme : la
-  // question posee a `_settle` est « cette epoch est-elle attribuable »,
-  // pas « qui l'a attribuee ».
+  // A wins the auction for mandate 1, but mandate 1 already has a
+  // manager. Write it through the auction path itself: the question
+  // put to `_settle` is "is this epoch assignable", not "who assigned
+  // it".
   function _stageAlreadyNominatedMandate() internal {
     _warpToEpoch(0);
     _bidAs(BIDDER_A, FIRST_BID);
@@ -559,18 +559,18 @@ contract AuctionAlreadyNominatedMandateTest is AuctionSecurityTestBase {
   }
 
   function test_TheMandateIsAlreadyTakenBeforeSettling() public {
-    // Prealable rendu explicite.
+    // Explicit precondition.
     _stageAlreadyNominatedMandate();
 
     assertEq(
       pool.managerOf(1),
       BIDDER_B,
-      "fixture : le mandat 1 doit deja etre pourvu quand le reglement se presente"
+      "fixture: mandate 1 must already be filled when settlement arrives"
     );
   }
 
   function test_SettlingAnAlreadyTakenMandateRefundsInsteadOfReverting() public {
-    // LA verite : pas de revert, pas de brique, l'argent revient.
+    // THE truth: no revert, no brick, the money comes back.
     _stageAlreadyNominatedMandate();
 
     auction.settle();
@@ -578,13 +578,13 @@ contract AuctionAlreadyNominatedMandateTest is AuctionSecurityTestBase {
     assertEq(
       auction.refunds(BIDDER_A),
       FIRST_BID,
-      "F1 : un mandat inattribuable doit rembourser son gagnant, pas figer le slot sur ManagerAlreadySet"
+      "F1: an unassignable mandate must refund its winner, not freeze the slot on ManagerAlreadySet"
     );
   }
 
   function test_SettlingAnAlreadyTakenMandatePurgesThePendingSlot() public {
-    // La purge, sans laquelle le blocage se rejouerait a chaque appel
-    // jusqu'a la rotation d'epoch.
+    // The purge, without which the blockage would replay on every call
+    // until the epoch rotates.
     _stageAlreadyNominatedMandate();
 
     auction.settle();
@@ -592,13 +592,13 @@ contract AuctionAlreadyNominatedMandateTest is AuctionSecurityTestBase {
     assertEq(
       auction.pendingEpoch(),
       0,
-      "F1 : le slot doit etre purge, sinon le reglement reste bloque jusqu'a la rotation d'epoch"
+      "F1: the slot must be purged, otherwise settlement stays blocked until the epoch rotation"
     );
   }
 
   function test_TheIncumbentManagerIsNotOverwritten() public {
-    // La contrepartie : le remboursement ne doit pas etre l'occasion
-    // d'ecraser le gestionnaire en place. `managerOf` reste ecrit-une-fois.
+    // The counterpart: the refund must not be an occasion to overwrite the
+    // manager in place. `managerOf` stays write-once.
     _stageAlreadyNominatedMandate();
 
     auction.settle();
@@ -606,7 +606,7 @@ contract AuctionAlreadyNominatedMandateTest is AuctionSecurityTestBase {
     assertEq(
       pool.managerOf(1),
       BIDDER_B,
-      "F1 : le gestionnaire deja nomme doit rester en place, la garde du Pool n'est pas contournee"
+      "F1: the manager already named must stay in place, the Pool guard is not bypassed"
     );
   }
 }

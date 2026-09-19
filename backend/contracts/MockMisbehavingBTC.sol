@@ -2,26 +2,26 @@
 
 pragma solidity 0.8.36;
 
-// Mock dedie a la couverture de SafeERC20 (G1). Ni ERC20Capped ni meme
-// veritablement standard : ce contrat n'implemente PAS l'interface IERC20 au
-// sens Solidity (transfer/transferFrom ne sont pas declares `override` d'une
-// interface), precisement pour pouvoir choisir, a la ligne, ce que la
-// fonction renvoie. Deux modes par fonction :
-//   - False    : le transfert a bien lieu (les soldes bougent reellement),
-//                mais la fonction renvoie explicitement `false`. C'est un
-//                jeton qui SIGNALE un echec sans en etre un, le cas que
-//                SafeERC20 doit rejeter.
-//   - Nothing  : le transfert a bien lieu, mais la fonction ne renvoie
-//                AUCUNE donnee du tout (via un `return` bas niveau qui
-//                court-circuite l'encodage ABI habituel), a l'image de USDT
-//                sur mainnet. C'est le cas que SafeERC20 doit accepter.
-// Le mode par defaut (Normal) renvoie `true` comme un ERC-20 conforme : les
-// tests qui amorcent le pool avant de basculer un mode l'utilisent.
+// Mock dedicated to SafeERC20 coverage (G1). Neither ERC20Capped nor even
+// truly standard: this contract does NOT implement the IERC20 interface in
+// the Solidity sense (transfer/transferFrom are not declared `override` of an
+// interface), precisely so that we can choose, line by line, what the
+// function returns. Two modes per function:
+//   - False    : the transfer does happen (balances really move),
+//                but the function explicitly returns `false`. It is a
+//                token that SIGNALS a failure without being one, the case
+//                SafeERC20 must reject.
+//   - Nothing  : the transfer does happen, but the function returns
+//                NO data at all (via a low-level `return` that
+//                bypasses the usual ABI encoding), like USDT
+//                on mainnet. This is the case SafeERC20 must accept.
+// The default mode (Normal) returns `true` like a compliant ERC-20: tests
+// that seed the pool before switching mode use it.
 //
-// `_move` s'execute avant le choix du mode dans les deux branches non
-// conformes : peu importe qu'un revert plus haut (SafeERC20FailedOperation)
-// annule ensuite ce mouvement de solde, la mecanique testee est le choix de
-// SafeERC20 face a la valeur de retour, pas la comptabilite du mock.
+// `_move` runs before the mode is chosen in both non-compliant
+// branches: it does not matter that a later revert (SafeERC20FailedOperation)
+// rolls that balance movement back, what is tested is SafeERC20's choice
+// on the return value, not the mock's accounting.
 contract MockMisbehavingBTC {
 
   enum ReturnMode { Normal, False, Nothing }
@@ -71,9 +71,9 @@ contract MockMisbehavingBTC {
     _move(msg.sender, to, amount);
 
     if (transferMode == ReturnMode.Nothing) {
-      // Bas niveau : aucune donnee de retour, meme pas un mot de 32 octets a
-      // zero. C'est ce que SafeERC20._safeTransfer lit comme
-      // `returndatasize() == 0`, la branche qu'il tolere.
+      // Low level: no return data, not even a zeroed 32-byte word.
+      // This is what SafeERC20._safeTransfer reads as
+      // `returndatasize() == 0`, the branch it tolerates.
       assembly {
         return(0, 0)
       }

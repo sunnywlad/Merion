@@ -22,49 +22,49 @@ contract SwapFuzz is Test, PoolTestBase {
     if (indexOut >= indexIn) indexOut += 1;
   }
 
-  // I.2 — le swap utilise effectiveFeeNum, pas feeNum, pour la lecture du
-  // frais effectif. La formule d'amountAfterFee n'est plus
-  // amount * (FEE_DEN - feeNum) / FEE_DEN (celle-ci suppose que feeNum est
-  // un numerateur "direct", hors de la troncature), mais
-  // amount - Math.ceilDiv(amount * effective, FEE_DEN), qui reflete
-  // exactement le calcul du contrat (Pool.sol:360). Le ceilDiv est la
-  // regle E7 de build-auction.md : la division ronde en faveur du pool,
-  // jamais en faveur de l'appelant. Sur la fixture de ce contrat
-  // (reserves egales, donc effective == feeNum == 5), les deux formules
-  // donnent le meme resultat qu'au debut du chantier, SAUF sur les tout
-  // petits montants ou la troncature joue.
+  // I.2: the swap uses effectiveFeeNum, not feeNum, to read the
+  // effective fee. The amountAfterFee formula is no longer
+  // amount * (FEE_DEN - feeNum) / FEE_DEN (which assumes feeNum is
+  // a "direct" numerator, outside truncation), but
+  // amount - Math.ceilDiv(amount * effective, FEE_DEN), which mirrors
+  // the contract's computation exactly (Pool.sol:360). The ceilDiv is
+  // rule E7 of build-auction.md: division rounds in the pool's favour,
+  // never the caller's. On this contract's fixture
+  // (equal reserves, hence effective == feeNum == 5), the two formulas
+  // give the same result as at the start of the work, EXCEPT on very
+  // small amounts where truncation matters.
   function expectedAmountOut(uint256 indexIn, uint256 amount, uint256 indexOut) internal view returns (uint256) {
     uint256 effective = pool.effectiveFeeNum(indexIn, indexOut);
     uint256 amountAfterFee = amount - Math.ceilDiv(amount * effective, pool.FEE_DEN());
     return amountAfterFee * pool.reserves(indexOut) / (amountAfterFee + pool.reserves(indexIn));
   }
 
-  // Bornes du domaine fuzzable depuis la fixture de ce contrat.
+  // Bounds of the fuzzable domain from this contract's fixture.
   //
-  // setUp() amorce le pool a 1000e8 par jambe. La boucle de bandes de swap()
-  // (Pool.sol:151-154, floor = 13 %, ceiling = 53 %) rejette tout echange qui
-  // porterait une jambe hors de sa bande, ce qui plafonne le montant
-  // echangeable bien en dessous de la plage historique de cette suite
-  // (20_000_000e8). Le dernier montant accepte vaut exactement
-  // 76 716 541 675 (~767,17 BTC), pour les six paires (indexIn, indexOut) :
-  // les trois reserves etant egales, le seuil ne depend pas de la paire.
+  // setUp() seeds the pool at 1000e8 per leg. The band loop of swap()
+  // (Pool.sol:151-154, floor = 13 %, ceiling = 53 %) rejects any swap that
+  // would push a leg out of its band, which caps the swappable amount
+  // well below the historical range of this suite
+  // (20_000_000e8). The last accepted amount is exactly
+  // 76,716,541,675 (~767.17 BTC), for all six pairs (indexIn, indexOut):
+  // the three reserves being equal, the threshold does not depend on the pair.
   //
-  // Ce domaine est partage explicitement plutot que filtre par vm.assume :
-  // sur [1000, 20_000_000e8], 0,0038 % seulement des tirages restent en
-  // bande, donc un vm.assume y rejetterait 99,996 % des cas et viderait le
-  // fuzz de sa substance tout en le laissant vert. Un filtre aurait de plus
-  // du reimplementer la formule du contrat, donc partager ses erreurs avec
-  // l'oracle qu'il sert. Les deux moities du domaine sont testees : les
-  // trois tests nominaux ci-dessous sous le seuil, et
-  // test_FuzzSwapAboveBandsRevertsWithBandError au-dessus.
+  // This domain is bounded explicitly rather than filtered by vm.assume:
+  // over [1000, 20_000_000e8], only 0.0038 % of draws stay in
+  // band, so a vm.assume would reject 99.996 % of cases and empty the
+  // fuzz of its substance while leaving it green. A filter would also
+  // have to reimplement the contract's formula, hence share its errors with
+  // the oracle it serves. Both halves of the domain are tested: the
+  // three nominal tests below under the threshold, and
+  // test_FuzzSwapAboveBandsRevertsWithBandError above it.
   //
-  // La constante est verifiee par test_MaxInBandAmountIsExactlyTheBoundary,
-  // qui echouera si l'amorcage, les frais ou les bandes changent.
-  // Apres Minimax 2 (defaut 4), la bande verifie le meme etat que l'ecriture
-  // (NET du frais partage, pas BRUT), ce qui elargit la frontiere haute :
-  // recherche par dichotomie (script /tmp/boundary2.mjs), setup sans
-  // gestionnaire (managerCut = 0, protocolCut = baseAmount / 10, ceilDiv sur
-  // le feeAmount du swap). Valeur exacte : 76 627 560 281.
+  // The constant is checked by test_MaxInBandAmountIsExactlyTheBoundary,
+  // which fails if the seeding, the fees or the bands change.
+  // After Minimax 2 (default 4), the band checks the same state as the write
+  // (NET of the shared fee, not GROSS), which widens the upper boundary:
+  // bisection search (script /tmp/boundary2.mjs), setup without a
+  // manager (managerCut = 0, protocolCut = baseAmount / 10, ceilDiv on
+  // the swap's feeAmount). Exact value: 76,627,560,281.
   uint256 constant MAX_IN_BAND_AMOUNT = 76_627_560_281;
 
   function test_FuzzSwapReturnsExpectedAmountOut(uint256 _indexIn, uint256 amount, uint256 _indexOut) public {
@@ -103,27 +103,27 @@ contract SwapFuzz is Test, PoolTestBase {
     pool.swap(indexIn, amount, indexOut, minOut);
   }
 
-  // Verifie que MAX_IN_BAND_AMOUNT est bien la frontiere, et pas une valeur
-  // prudente choisie au jugé : un satoshi au-dessus doit revert. L'appel qui
-  // revert ne laisse aucune trace d'etat, le second echange part donc du meme
-  // pool que le premier.
+  // Checks that MAX_IN_BAND_AMOUNT really is the boundary, and not a
+  // prudent value picked by eye: one satoshi above must revert. The call that
+  // reverts leaves no state trace, so the second swap starts from the same
+  // pool as the first.
   function test_MaxInBandAmountIsExactlyTheBoundary() public {
     vm.expectRevert(abi.encodeWithSelector(Pool.CeilingTouched.selector, uint256(0)));
     pool.swap(0, MAX_IN_BAND_AMOUNT + 1, 1, 0);
 
     uint256 amountOut = pool.swap(0, MAX_IN_BAND_AMOUNT, 1, 0);
-    assertGt(amountOut, 0, "le dernier montant en bande doit passer");
+    assertGt(amountOut, 0, "the last in-band amount must pass");
   }
 
-  // La moitie haute du domaine : tout montant au-dessus du seuil revert par
-  // la garde de bandes, jamais par autre chose. L'assertion ne fige pas
-  // l'index, car la boucle balaie 0, 1, 2 dans l'ordre : juste au-dessus du
-  // seuil c'est CeilingTouched(indexIn) qui mord, mais aux tres gros montants
-  // la jambe 0 tombe sous son plancher avant que la boucle n'atteigne
-  // indexIn, et l'erreur devient FloorTouched(0). Ce qui est asserte ici est
-  // ce qui doit tenir sur tout le domaine : l'echange est refuse par une
-  // erreur de bande, et non par ZeroOutput, InsufficientReserve,
-  // ReserveOverflow ou un panic.
+  // The upper half of the domain: any amount above the threshold reverts via
+  // the band guard, never anything else. The assertion does not pin
+  // the index, because the loop sweeps 0, 1, 2 in order: just above the
+  // threshold it is CeilingTouched(indexIn) that bites, but at very large amounts
+  // leg 0 falls under its floor before the loop reaches
+  // indexIn, and the error becomes FloorTouched(0). What is asserted here is
+  // what must hold over the whole domain: the swap is refused by a
+  // band error, and not by ZeroOutput, InsufficientReserve,
+  // ReserveOverflow or a panic.
   function test_FuzzSwapAboveBandsRevertsWithBandError(uint256 _indexIn, uint256 amount, uint256 _indexOut) public {
     (uint256 indexIn, uint256 indexOut) = boundIndices(_indexIn, _indexOut);
     amount = bound(amount, MAX_IN_BAND_AMOUNT + 1, 20_000_000e8);
@@ -140,7 +140,7 @@ contract SwapFuzz is Test, PoolTestBase {
         string.concat(
           "attendu FloorTouched ou CeilingTouched, recu selecteur ",
           vm.toString(selector),
-          " pour amount=", vm.toString(amount),
+          " for amount=", vm.toString(amount),
           " indexIn=", vm.toString(indexIn),
           " indexOut=", vm.toString(indexOut)
         )

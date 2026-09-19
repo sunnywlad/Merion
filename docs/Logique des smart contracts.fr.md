@@ -2,8 +2,8 @@
 
 Architecture générale et raisons des choix de conception, dérivées des
 commentaires des cinq contrats et du carnet de projet.
-**Distinct** de [Principes de l'enchère.md](<Principes de l'enchère.md>) (mécanisme
-d'enchère seul) et de [Détermination des constantes.md](<Détermination des constantes.md>)
+**Distinct** de [Principes de l'enchère.md](<Principes de l'enchère.fr.md>) (mécanisme
+d'enchère seul) et de [Détermination des constantes.md](<Détermination des constantes.fr.md>)
 (chiffres et barèmes). Ici : le POURQUOI des choix, pas le COMMENT des chiffres.
 
 ---
@@ -295,7 +295,7 @@ gardes de vacuité. Prouvés par handler + tests cibles + tests de mutation.**
 
 ### 4.1 Les huit invariants
 
-Numérotation et noms alignés sur [Tests.md](Tests.md).
+Numérotation et noms alignés sur [Tests.md](Tests.fr.md).
 
 1. **`reservesNeverExceedBalances`** : le solde ERC-20 du pool couvre toujours la réserve déclarée.
 2. **`reservesTrackBalancesExactly`** : forme forte, `reserves[i] + protocolFeesOwed[i] + Σ feesOwed[m][i] == balanceOf(pool, i)`.
@@ -402,4 +402,4 @@ Prouvées par gardes constructeur, tests ciblés et fuzz, pas par le handler :
 
 ---
 
-*Fin. Sources : commentaires des cinq contrats, carnet de projet Merion. Voir aussi [Principes de l'enchère.md](<Principes de l'enchère.md>), [Détermination des constantes.md](<Détermination des constantes.md>), [Tests.md](Tests.md).*
+*Fin. Sources : commentaires des cinq contrats, carnet de projet Merion. Voir aussi [Principes de l'enchère.md](<Principes de l'enchère.fr.md>), [Détermination des constantes.md](<Détermination des constantes.fr.md>), [Tests.md](Tests.fr.md).*

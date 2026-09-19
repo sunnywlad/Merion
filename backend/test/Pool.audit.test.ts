@@ -1,18 +1,18 @@
-// Audit Pool — defauts 1, 3, 4, 5 du brief.
+// Pool audit: findings 1, 3, 4, 5 of the brief.
 //
-// Cinq cas, meme couche TypeScript/viem que les autres suites de la piscine,
-// meme justification : ce qu'ils epinglent est ce que le constructeur et
-// `swap` DECIDENT face a des appels venus de l'exterieur, lus ensuite par les
-// memes getters que le front appelle. Conventions reprises de
-// test/Pool.constructor.test.ts et test/Pool.swap.test.ts.
+// Five cases, same TypeScript/viem layer as the other pool suites, same
+// justification: what they pin down is what the constructor and `swap`
+// DECIDE when faced with calls from outside, read back through the same
+// getters the front end calls. Conventions taken from
+// test/Pool.constructor.test.ts and test/Pool.swap.test.ts.
 //
-// Forme cible : cinq tests ROUGES, chacun ecrit contre la ligne de Pool.sol
-// qu'il epingle, chacun formule pour echouer aujourd'hui et passer apres le
-// correctif annonce. Le diagnostic de chaque assertion dit l'invariant
-// viole, jamais la valeur rendue.
+// Target shape: five RED tests, each written against the line of Pool.sol
+// it pins down, each phrased to fail today and pass after the announced
+// fix. The diagnostic of each assertion states the violated invariant,
+// never the returned value.
 //
-// Regle d'or : chaque attendu se calcule depuis la formule, jamais depuis
-// une lecture anterieure au bug hypothetique.
+// Golden rule: every expected value is computed from the formula, never from
+// a reading taken before the hypothetical bug.
 
 import { artifacts, network } from "hardhat";
 import { describe, it } from "node:test";
@@ -23,7 +23,7 @@ const { viem, networkHelpers } = await network.create();
 
 const POOL_ABI = (await artifacts.readArtifact("Pool")).abi as Abi;
 
-// Constantes Pool.sol, dupliquees en dur.
+// Pool.sol constants, hard-coded duplicates.
 const MAX_FEE_NUM = 50n;
 const FEE_DEN = 10000n;
 const SPLIT_DEN = 10000n;
@@ -36,15 +36,15 @@ const MIN_FEE_NUM = 1n;
 const EPOCH_DURATION = 14400n;
 const PRIORITY_WINDOW = 12n;
 
-// Plancher et plafond des bandes, lus en clair depuis Pool.sol:20-21.
+// Band floor and ceiling, read in clear from Pool.sol:20-21.
 const FLOOR_NUM = 13n;
 const CEILING_NUM = 53n;
 
 // ---------------------------------------------------------------------------
-// Fixture de base : trois jetons, un MRN, un pool deploye avec les valeurs
-// de production. Dupliquee depuis Pool.constructor.test.ts (cf. README : pas
-// de fixtures partagees entre fichiers, chaque suite ouvre sa propre
-// connexion via network.create()).
+// Base fixture: three tokens, one MRN, one pool deployed with the production
+// values. Duplicated from Pool.constructor.test.ts (cf. README: no shared
+// fixtures between files, each suite opens its own connection via
+// network.create()).
 // ---------------------------------------------------------------------------
 
 async function deployTokensFixture() {
@@ -87,12 +87,12 @@ async function bootstrapPool(
   depositor: TokensFixture["depositor"],
   seedAmount: bigint = 100_000n * 10n ** 8n,
 ) {
-  // Le depositor doit conserver du token0 AU-DELA de l'amorcage : les tests
-  // des defauts 4 (swap de 4000) et 5 (1 swap de 4000 + 2 swaps de 1999)
-  // utilisent le depositor comme swapper et ont besoin de son solde pour
-  // transferer, pas seulement pour son allowance. On mint donc
-  // `seedAmount + headroom`, on approuve le total, et `addLiquidity` ne
-  // consomme que `seedAmount`. Le reliquat reste au depositor.
+  // The depositor must keep some token0 BEYOND the seeding: the tests for
+  // findings 4 (swap of 4000) and 5 (1 swap of 4000 + 2 swaps of 1999) use
+  // the depositor as swapper and need its balance to transfer, not only its
+  // allowance. So we mint `seedAmount + headroom`, approve the total, and
+  // `addLiquidity` consumes only `seedAmount`. The remainder stays with the
+  // depositor.
   const headroom = 100n * 10n ** 8n;
   const totalAmount = seedAmount + headroom;
   for (const t of [base.wbtc, base.cbbtc, base.lbtc]) {
@@ -110,12 +110,12 @@ async function deployTokensAndSeededPoolFixture() {
   return { ...base, pool };
 }
 
-// Pool amorce + un gestionnaire nomme pour l'epoch 1, tarif de base fixe a 5
-// dans la fenetre de priorite. Partage par les describe III] et IV] : les deux
-// ont besoin d'un manager pour que le partage (protocolCut, managerCut) soit
-// non trivial. Motif : setAuction -> setManager -> saut dans la fenetre ->
-// setFee(5). deployTokensFixture est appele directement (pas via loadFixture)
-// comme deployTokensAndSeededPoolFixture, pour rester composable sous loadFixture.
+// Seeded pool + a manager named for epoch 1, base fee set to 5 inside the
+// priority window. Shared by the describes III] and IV]: both need a manager
+// so that the split (protocolCut, managerCut) is non-trivial. Pattern:
+// setAuction -> setManager -> jump into the window -> setFee(5).
+// deployTokensFixture is called directly (not via loadFixture), like
+// deployTokensAndSeededPoolFixture, to stay composable under loadFixture.
 async function deploySeededPoolWithManagerFixture() {
   const base = await deployTokensFixture();
   const pool = await deployPoolWith(base);
@@ -146,11 +146,11 @@ async function deploySeededPoolWithManagerFixture() {
 }
 
 // ---------------------------------------------------------------------------
-// Helper : capture la donnee de revert d'un DEPLOIEMENT et compare le nom
-// de l'erreur decodee a celui attendu. Repris de Pool.constructor.test.ts :
-// viem.assertions.revertWithCustomError ne fonctionne pas sur un
-// DEPLOIEMENT (cf. la longue note de ce fichier), il faut remonter la
-// chaine `cause` jusqu'a la donnee hexadecimale brute.
+// Helper: captures the revert data of a DEPLOYMENT and compares the name of
+// the decoded error with the expected one. Taken from Pool.constructor.test.ts:
+// viem.assertions.revertWithCustomError does not work on a DEPLOYMENT (cf. the
+// long note in that file), so we must walk up the `cause` chain to the raw
+// hexadecimal data.
 // ---------------------------------------------------------------------------
 
 async function assertDeployRevertsWithCustomError(
@@ -168,42 +168,42 @@ async function assertDeployRevertsWithCustomError(
         assert.equal(
           decoded.errorName,
           expectedErrorName,
-          `le deploiement a reverte avec ${decoded.errorName}, attendu ${expectedErrorName}`,
+          `the deployment reverted with ${decoded.errorName}, expected ${expectedErrorName}`,
         );
         return;
       }
       current = (current as { cause?: unknown }).cause;
     }
     assert.fail(
-      `aucune donnee de revert trouvee dans la chaine d'erreurs ; erreur recue : ${String(error)}`,
+      `no revert data found in the error chain; received error: ${String(error)}`,
     );
     return;
   }
   assert.fail(
-    `le deploiement aurait du revert avec ${expectedErrorName}, mais il a reussi`,
+    `the deployment should have reverted with ${expectedErrorName}, but it succeeded`,
   );
 }
 
 describe("Pool.audit", async function () {
 
   // -------------------------------------------------------------------------
-  // Defaut 1 — `Pool.sol:147` : `treasury = _treasury;` est affectee sans
-  // garde. Le constructeur valide les frais, l'horloge et la bande, mais
-  // laisse passer `treasury == address(0)`. La consequence est dans
-  // `claimProtocolFees` (`Pool.sol:419`) : `safeTransfer(treasury, owed)`
-  // sur 0x0 reverte en `ERC20InvalidReceiver` (OZ v5), et les frais de
-  // protocole accumules deviennent inatteignables. Le bon test epingle la
-  // racine, pas la consequence : la deploiement aurait du etre refuse.
+  // Finding 1: `Pool.sol:147`: `treasury = _treasury;` is assigned without
+  // a guard. The constructor validates the fee, the clock and the band, but
+  // lets `treasury == address(0)` through. The consequence is in
+  // `claimProtocolFees` (`Pool.sol:419`): `safeTransfer(treasury, owed)`
+  // to 0x0 reverts with `ERC20InvalidReceiver` (OZ v5), and the accumulated
+  // protocol fees become unreachable. The right test pins the root, not the
+  // consequence: the deployment should have been refused.
   // -------------------------------------------------------------------------
 
-  describe("I] treasury == address(0) accepte par le constructeur", function () {
-    it("un deploiement avec treasury = address(0) revert avec InvalidTreasury (construit), pas avec succes (actuel)", async function () {
+  describe("I] treasury == address(0) accepted by the constructor", function () {
+    it("a deployment with treasury = address(0) reverts with InvalidTreasury (built), not successfully (current)", async function () {
       const base = await networkHelpers.loadFixture(deployTokensFixture);
 
-      // Le deploiement utilise 0x0 comme sixieme argument. Aucun require ne
-      // protege cette affectation (Pool.sol:140-143 sont les quatre gardes
-      // existantes, aucune ne touche `_treasury`). Le contrat est deploye,
-      // les frais de protocole collectes ulterieurement y seront perdus.
+      // The deployment uses 0x0 as the sixth argument. No require guards
+      // this assignment (Pool.sol:140-143 are the four existing guards, none
+      // touches `_treasury`). The contract is deployed, and the protocol fees
+      // collected later are lost in it.
       await assertDeployRevertsWithCustomError(
         deployPoolWith(base, undefined, "0x0000000000000000000000000000000000000000"),
         "InvalidTreasury",
@@ -212,43 +212,43 @@ describe("Pool.audit", async function () {
   });
 
   // -------------------------------------------------------------------------
-  // Defaut 3 — `Pool.sol:152-154` : les trois affectations `token0 = _tokens[i]`
-  // sont faites sans aucun controle. Deux consequents distincts, sur
-  // lesquels il faut deux tests :
-  //   A) `decimals()` des trois jetons n'est pas verifie. Le Pool derive
-  //      `decimals() = 8` (`Pool.sol:157-159`) pour lui-meme, mais ne
-  //      verifie pas que ses trois jambes sont aussi en 8 decimales. Un
-  //      MRN (18 decimales) en indice 1 deploye sans bruit, et le
-  //      contrat qui en resulte ecrit des montants dans une echelle ou
-  //      il ne saura plus rien compter.
-  //   B) `_tokens` peut contenir la meme adresse deux ou trois fois. Le
-  //      constructeur ne dedoublonne pas. `addLiquidity` credite chaque
-  //      reserve separement (`Pool.sol:302-304` puis `317` sur la branche
-  //      amorcee) ; la meme adresse sous-jacente recoit donc le cumul
-  //      des jambes confondues, et `removeLiquidity` (`Pool.sol:339`)
-  //      tente un second transfert superieur au solde reel. Le retrait
-  //      gele sur la premiere part brulee qui declenche le second
-  //      `safeTransfer`, et les parts brulees sont detruites quand meme
-  //      (`Pool.sol:337` precede `339`), donc l'utilisateur perd des
-  //      parts sans rien recevoir.
-  // Les deux cas reclament des erreurs distinctes dans le correctif ;
-  // ce test les pose separement pour ne pas fusionner ce qu'il faut
-  // pouvoir diagnostiquer.
+  // Finding 3: `Pool.sol:152-154`: the three assignments `token0 = _tokens[i]`
+  // are made with no check at all. Two distinct consequences, for
+  // which two tests are needed:
+  //   A) the `decimals()` of the three tokens is not checked. The Pool derives
+  //      `decimals() = 8` (`Pool.sol:157-159`) for itself, but does not
+  //      check that its three legs are also at 8 decimals. An
+  //      MRN (18 decimals) at index 1 deploys silently, and the
+  //      resulting contract writes amounts in a scale where
+  //      it can no longer count anything.
+  //   B) `_tokens` may contain the same address two or three times. The
+  //      constructor does not deduplicate. `addLiquidity` credits each
+  //      reserve separately (`Pool.sol:302-304` then `317` on the seeded
+  //      branch); the same underlying address therefore receives the sum
+  //      of the merged legs, and `removeLiquidity` (`Pool.sol:339`)
+  //      attempts a second transfer larger than the real balance. The
+  //      withdrawal freezes on the first burned share that triggers the second
+  //      `safeTransfer`, and the burned shares are destroyed all the same
+  //      (`Pool.sol:337` precedes `339`), so the user loses
+  //      shares without receiving anything.
+  // The two cases call for distinct errors in the fix;
+  // this test sets them apart so as not to merge what must be
+  // diagnosable separately.
   // -------------------------------------------------------------------------
 
-  describe("II] Le constructeur ne verifie ni les decimales ni l'unicite des trois adresses", function () {
-    describe("A) Decimales : un token a 18 decimales est accepte a cote de tokens a 8", function () {
-      it("un deploiement avec un token a 18 decimales en indice 1 revert avec InvalidTokenDecimals, pas avec succes", async function () {
+  describe("II] The constructor checks neither the decimals nor the uniqueness of the three addresses", function () {
+    describe("A) Decimals: an 18-decimal token is accepted next to 8-decimal tokens", function () {
+      it("a deployment with an 18-decimal token at index 1 reverts with InvalidTokenDecimals, not successfully", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
-        // MRN est deploye avec 18 decimales (constructeur ERC20 standard,
-        // `decimals() = 18` par defaut). On en deploie une SECONDE instance
-        // pour tenir l'indice 1 du panier : elle a bien 18 decimales, mais
-        // son adresse est distincte de `_mrn` (base.mrn), donc la garde
-        // `_mrn` (Pool.sol:162) passe et c'est
+        // MRN is deployed with 18 decimals (standard ERC20 constructor,
+        // `decimals() = 18` by default). We deploy a SECOND instance to
+        // hold index 1 of the basket: it does have 18 decimals, but its
+        // address is distinct from `_mrn` (base.mrn), so the `_mrn` guard
+        // (Pool.sol:162) passes and it is
         // `require(IERC20Metadata(token1).decimals() == 8, InvalidTokenDecimals())`
-        // (Pool.sol:164) qui reprend la main. Le panier melange donc
-        // 8 decimales (WBTC, LBTC) et 18 decimales (token18).
+        // (Pool.sol:164) that takes over. The basket therefore mixes
+        // 8 decimals (WBTC, LBTC) and 18 decimals (token18).
         const token18 = await viem.deployContract("MRN", []);
         await assertDeployRevertsWithCustomError(
           deployPoolWith(base, [base.wbtc.address, token18.address, base.lbtc.address]),
@@ -257,18 +257,18 @@ describe("Pool.audit", async function () {
       });
     });
 
-    describe("B) Unicite : deux jambes sur la meme adresse gele les retraits", function () {
-      it("un deploiement avec token0 == token1 revert avec DuplicateToken, pas avec succes", async function () {
+    describe("B) Uniqueness: two legs on the same address freeze withdrawals", function () {
+      it("a deployment with token0 == token1 reverts with DuplicateToken, not successfully", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
-        // Le panier duplique WBTC a l'indice 0 et a l'indice 1. Le
-        // constructeur ne dedoublonne pas (Pool.sol:152-154 sont trois
-        // affectations separees, aucune ne compare les adresses entre
-        // elles). Une fois deploye, `addLiquidity` croirait garnir deux
-        // reserves distinctes alors qu'elles pointent sur le meme
-        // solde ERC-20, et `removeLiquidity` gelerait sur le second
-        // transfert sortant. Le test epingle la racine : le deploiement
-        // aurait du etre refuse.
+        // The basket duplicates WBTC at index 0 and at index 1. The
+        // constructor does not deduplicate (Pool.sol:152-154 are three separate
+        // assignments, none compares the addresses with one another).
+        // Once deployed, `addLiquidity` would believe it was filling two distinct
+        // reserves when they point at the same ERC-20
+        // balance, and `removeLiquidity` would freeze on the second
+        // outgoing transfer. The test pins the root: the deployment
+        // should have been refused.
         await assertDeployRevertsWithCustomError(
           deployPoolWith(base, [base.wbtc.address, base.wbtc.address, base.lbtc.address]),
           "DuplicateToken",
@@ -276,13 +276,13 @@ describe("Pool.audit", async function () {
       });
     });
 
-    describe("C) MRN : adresse nulle ou collidee avec une jambe", function () {
-      // Pool.sol:162 —
+    describe("C) MRN: null address or collided with a leg", function () {
+      // Pool.sol:162:
       // require(_mrn != address(0) && _mrn != token0 && _mrn != token1 && _mrn != token2, InvalidMrn())
-      // `mrn` est immutable et sert d'assise au loyer du protocole ; une
-      // adresse nulle ou confondue avec une jambe gelerait ce loyer sans
-      // recours. Meme famille que InvalidTreasury (I]) et DuplicateToken (B).
-      it("un deploiement avec _mrn = address(0) revert avec InvalidMrn, pas avec succes", async function () {
+      // `mrn` is immutable and serves as the basis of the protocol rent; a
+      // null address or one merged with a leg would freeze this rent with no
+      // recourse. Same family as InvalidTreasury (I]) and DuplicateToken (B).
+      it("a deployment with _mrn = address(0) reverts with InvalidMrn, not successfully", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -291,7 +291,7 @@ describe("Pool.audit", async function () {
         );
       });
 
-      it("un deploiement avec _mrn collide sur token0 revert avec InvalidMrn, pas avec succes", async function () {
+      it("a deployment with _mrn colliding with token0 reverts with InvalidMrn, not successfully", async function () {
         const base = await networkHelpers.loadFixture(deployTokensFixture);
 
         await assertDeployRevertsWithCustomError(
@@ -303,54 +303,54 @@ describe("Pool.audit", async function () {
   });
 
   // -------------------------------------------------------------------------
-  // Caracterisation du partage des frais (voisin du defaut 4, PAS sa preuve)
+  // Characterisation of the fee split (neighbour of finding 4, NOT its proof)
   //
-  // Ce describe NE pin PAS le defaut 4. Le fix `cbef81a` n'a touche que la
-  // ligne de SIMULATION de la garde de bande (`afterSwapReserves[_indexIn]` :
-  // `_amount` -> `amountInToReserves`) ; l'ECRITURE `reserves[_indexIn] +=
-  // uint72(amountInToReserves)` etait deja sur le NET avant `cbef81a`. Comme
-  // ce test n'observe QUE `reserves[0]` apres swap, il passerait a
-  // l'identique sur `9bd8659` : il ne discrimine pas le fix.
+  // This describe does NOT pin finding 4. The fix `cbef81a` only touched the
+  // SIMULATION line of the band guard (`afterSwapReserves[_indexIn]`:
+  // `_amount` -> `amountInToReserves`); the WRITE `reserves[_indexIn] +=
+  // uint72(amountInToReserves)` was already on the NET before `cbef81a`. Since
+  // this test observes ONLY `reserves[0]` after the swap, it would pass
+  // identically on `9bd8659`: it does not discriminate the fix.
   //
-  // La vraie garde de bande sur le NET est epinglee par
-  // `test_MaxInBandAmountIsExactlyTheBoundary` (`test/Pool.swap.t.sol`) : la
-  // borne `MAX_IN_BAND_AMOUNT` a bouge de 76 624 746 076 a 76 627 560 281
-  // PRECISEMENT parce que la simulation de la bande passe du brut au net.
+  // The real band guard on the NET is pinned by
+  // `test_MaxInBandAmountIsExactlyTheBoundary` (`test/Pool.swap.t.sol`): the
+  // bound `MAX_IN_BAND_AMOUNT` moved from 76 624 746 076 to 76 627 560 281
+  // PRECISELY because the band simulation goes from gross to net.
   //
-  // Ce que ce test caracterise a la place : l'arithmetique du partage des
-  // frais sous un gestionnaire nomme. Sous un manager, `managerCut =
-  // baseAmount - protocolCut` est non nul, donc la lamelle prelevee sur
-  // l'entree (`protocolCut + managerCut`) est franche et l'egalite
-  // `reserves[0] apres == reserves[0] avant + (brut - lamelle)` se lit sans
-  // etre noyee par la troncature. Les trois assertions restent vraies et
-  // utiles comme caracterisation ; aucune ne pretend demontrer le defaut 4.
+  // What this test characterises instead: the arithmetic of the fee split
+  // under a named manager. Under a manager, `managerCut =
+  // baseAmount - protocolCut` is non-zero, so the slice taken from the
+  // input (`protocolCut + managerCut`) is clear-cut and the equality
+  // `reserves[0] after == reserves[0] before + (gross - slice)` reads
+  // without being drowned by truncation. The three assertions remain true and
+  // useful as a characterisation; none claims to demonstrate finding 4.
   // -------------------------------------------------------------------------
 
-  describe("III] Le partage des frais retire une lamelle des reserves entrantes", function () {
-    it("sous un manager nomme, reserves[0] apres swap vaut l'etat d'avant plus le NET du frais (brut moins protocolCut moins managerCut)", async function () {
-      // Fixture AVEC gestionnaire : sans manager, managerCut = 0 et la
-      // divergence se reduit a protocolCut, minuscule et vite ecrasee par la
-      // troncature. Un manager nomme rend le partage (protocolCut, managerCut)
-      // = baseAmount, donc la lamelle est franche.
+  describe("III] The fee split removes a slice from the incoming reserves", function () {
+    it("under a named manager, reserves[0] after the swap equals the prior state plus the NET of the fee (gross minus protocolCut minus managerCut)", async function () {
+      // Fixture WITH a manager: without one, managerCut = 0 and the
+      // divergence shrinks to protocolCut, tiny and quickly crushed by
+      // truncation. A named manager makes the split (protocolCut, managerCut)
+      // = baseAmount, so the slice is clear-cut.
       const { pool, depositor, wbtc, effectiveAtSwap } =
         await networkHelpers.loadFixture(deploySeededPoolWithManagerFixture);
 
       assert.equal(
         effectiveAtSwap,
         5n,
-        `feeInForce vaut ${effectiveAtSwap} apres setFee(5), attendu 5`,
+        `feeInForce is ${effectiveAtSwap} after setFee(5), expected 5`,
       );
 
       const r0Before = BigInt(await pool.read.reserves([0n]));
 
-      // baseAmount = swapAmount * 5 / 10000 doit valoir >= 100 pour survivre a
-      // la troncature, donc swapAmount >= 200_000. A 1_000_000 sats :
+      // baseAmount = swapAmount * 5 / 10000 must be >= 100 to survive
+      // truncation, hence swapAmount >= 200_000. At 1_000_000 sats:
       //   baseAmount        = 1_000_000 * 5 / 10000 = 500
       //   protocolCut       = 500 * 1000 / 10000     = 50
-      //   managerCut        = 500 - 50               = 450   (un manager est nomme)
+      //   managerCut        = 500 - 50               = 450   (a manager is named)
       //   amountInToReserves = 1_000_000 - 50 - 450  = 999_500
-      // 1_000_000 sats est negligeable devant les reserves amorcees
-      // (100_000e8 par jambe), donc le swap reste dans les bandes
+      // 1_000_000 sats is negligible against the seeded reserves
+      // (100_000e8 per leg), so the swap stays within the bands
       // floor 13 % / ceiling 53 %.
       const swapAmount = 1_000_000n;
       const feeInForceNum = BigInt(await pool.read.feeInForce());
@@ -368,7 +368,7 @@ describe("Pool.audit", async function () {
       assert.equal(
         r0After,
         expectedReal,
-        `reserves[0] apres swap vaut ${r0After}, attendu ${expectedReal} (= ${r0Before} + ${amountInToReserves} : NET du frais, pas BRUT)`,
+        `reserves[0] after the swap is ${r0After}, expected ${expectedReal} (= ${r0Before} + ${amountInToReserves}: NET of the fee, not GROSS)`,
       );
 
       const simulatedGross = r0Before + swapAmount;
@@ -376,56 +376,56 @@ describe("Pool.audit", async function () {
       assert.equal(
         divergence,
         protocolCut + managerCut,
-        `divergence simule/reel vaut ${divergence}, attendu ${protocolCut + managerCut} (= protocolCut + managerCut, la lamelle que la simulation naive r0 + swapAmount ignore)`,
+        `simulated/real divergence is ${divergence}, expected ${protocolCut + managerCut} (= protocolCut + managerCut, the slice that the naive simulation r0 + swapAmount ignores)`,
       );
       assert.ok(
         divergence > 0n,
-        `la lamelle du partage devrait etre strictement positive sous un manager nomme (divergence=${divergence}), sinon protocolCut + managerCut a ete ecrase par la troncature`,
+        `the split slice should be strictly positive under a named manager (divergence=${divergence}), otherwise protocolCut + managerCut was crushed by truncation`,
       );
     });
   });
 
   // -------------------------------------------------------------------------
-  // Defaut 5
+  // Finding 5
   // -------------------------------------------------------------------------
 
-  describe("IV] Le frais du pool ne recompense pas le fractionnement du swap", function () {
-    // DECISION DE CONCEPTION (journal 03-III2-OUVERT.md, 11:28) : la linearite
-    // du cut MANAGER est HORS perimetre du defaut 5. Le floor sur baseAmount /
-    // protocolCut / managerCut est un partage INTERNE {protocole, manager} ->
-    // {reserves LP} ; il ne fuit aucune valeur vers l'appelant et reste
-    // deliberement en floor. Ce test n'observe donc QUE ce que l'appelant paie
-    // et ne touche PLUS feesOwed[manager].
-    it("le cout total en fractionnant un swap est superieur ou egal au cout en un seul coup", async function () {
+  describe("IV] The pool fee does not reward splitting the swap", function () {
+    // DESIGN DECISION (journal 03-III2-OUVERT.md, 11:28): the linearity
+    // of the MANAGER cut is OUT of scope for finding 5. The floor on baseAmount /
+    // protocolCut / managerCut is an INTERNAL split {protocol, manager} ->
+    // {LP reserves}; it leaks no value to the caller and deliberately
+    // stays a floor. This test therefore observes ONLY what the caller pays
+    // and NO LONGER touches feesOwed[manager].
+    it("the total cost of splitting a swap is greater than or equal to the cost in one shot", async function () {
       const ctx = await networkHelpers.loadFixture(deploySeededPoolWithManagerFixture);
       assert.equal(
         ctx.effectiveAtSwap,
         5n,
-        `feeInForce vaut ${ctx.effectiveAtSwap} apres setFee(5), attendu 5`,
+        `feeInForce is ${ctx.effectiveAtSwap} after setFee(5), expected 5`,
       );
 
       const oneShot = 4000n;
       const ticket = 1999n;
 
-      // Une seule assertion, et elle passe par le VRAI contrat via
-      // `simulate.swap`. (L'ancienne 1re assertion comparait
-      // `2n * ceilDiv(1999n*5n, 10000n)` a `ceilDiv(4000n*5n, 10000n)` avec le
-      // helper TS local : `2n >= 2n` calcule entierement hors chaine,
-      // insensible a Pool.sol:362. Retiree — cf. rapport Pass A point 2.)
+      // A single assertion, and it goes through the REAL contract via
+      // `simulate.swap`. (The former 1st assertion compared
+      // `2n * ceilDiv(1999n*5n, 10000n)` with `ceilDiv(4000n*5n, 10000n)` using the
+      // local TS helper: `2n >= 2n` computed entirely off-chain,
+      // insensitive to Pool.sol:362. Removed, cf. Pass A report point 2.)
       //
-      // Cout REEL paye par l'appelant sur des swaps reellement executes :
-      // cost = _amount - amountOut, feeAmount pris par ceilDiv a Pool.sol:362.
-      //   un coup     : feeAmount = ceilDiv(4000*5, 10000) = 2, dxNet = 3998,
+      // REAL cost paid by the caller on swaps actually executed:
+      // cost = _amount - amountOut, feeAmount taken by ceilDiv at Pool.sol:362.
+      //   one shot    : feeAmount = ceilDiv(4000*5, 10000) = 2, dxNet = 3998,
       //                 cost = 4000 - out(3998)
-      //   fractionne  : feeAmount = ceilDiv(1999*5, 10000) = 1 par ticket,
-      //                 dxNet = 1998, cost = somme (1999 - out(1998))
-      // Sur ce pool (reserves 1e13 par jambe) : costOneShot = 3, costSplit = 4.
-      // Si L362 repassait en floor : le frais du ticket 1999 tomberait de
-      // ceilDiv(9995,10000)=1 a floor=0 (dxNet 1999 au lieu de 1998), rendant
-      // 1 sat par ticket a l'appelant -> costSplit = 2, tandis que costOneShot
-      // reste 3 (4000*5 = 20000 est divisible par 10000, floor == ceil). La
-      // 2e assertion casserait donc : 2 >= 3 est faux. Elle discrimine bien
-      // un retour en floor de L362.
+      //   split       : feeAmount = ceilDiv(1999*5, 10000) = 1 per ticket,
+      //                 dxNet = 1998, cost = sum (1999 - out(1998))
+      // On this pool (reserves 1e13 per leg): costOneShot = 3, costSplit = 4.
+      // If L362 went back to floor: the fee of ticket 1999 would drop from
+      // ceilDiv(9995,10000)=1 to floor=0 (dxNet 1999 instead of 1998), returning
+      // 1 sat per ticket to the caller -> costSplit = 2, while costOneShot
+      // stays 3 (4000*5 = 20000 is divisible by 10000, floor == ceil). The
+      // 2nd assertion would therefore break: 2 >= 3 is false. It does discriminate
+      // a return to floor at L362.
       const { result: outOneShot } = await ctx.pool.simulate.swap([0n, oneShot, 2n, 0n], {
         account: ctx.depositor.account.address,
       });
@@ -443,7 +443,7 @@ describe("Pool.audit", async function () {
 
       assert.ok(
         costSplit >= costOneShot,
-        `cout reel en fractionnant (${costSplit}) < cout en un coup (${costOneShot}) : l'appelant gagnerait a fractionner`,
+        `real cost when splitting (${costSplit}) < cost in one shot (${costOneShot}): the caller would gain by splitting`,
       );
     });
   });

@@ -7,64 +7,64 @@ import {Pool} from "../contracts/Pool.sol";
 import {MRN} from "../contracts/MRN.sol";
 import {MockReentrantBTC} from "../contracts/MockReentrantBTC.sol";
 
-// Suite de non-regression des quatre failles d'audit portees par
-// Pool.sol qui ne demandent pas d'orchestration multi-comptes : F5 (la
-// rente en cours brulee dans l'adresse morte), F6 (l'owner preempte tous
-// les mandats), F7 (`setFee` inaccessible pendant l'epoch 0), F8
-// (amorcage sans garde d'overflow uint72).
+// Non-regression suite for the four audit findings carried by
+// Pool.sol that need no multi-account orchestration: F5 (the running
+// rent burned into the dead address), F6 (the owner preempts every
+// mandate), F7 (`setFee` unreachable during epoch 0), F8 (seeding
+// without a uint72 overflow guard).
 //
-// Pourquoi du Solidity et pas du TypeScript, ici. Les quatre se
-// formulent en TEMPS et en ETAT INTERNE, jamais en parcours utilisateur.
-// F5 exige de vider le pool AU MILIEU d'un flux de rente et de tenir
-// l'horloge a la seconde pour comparer un report au wei pres. F7 exige
-// d'atteindre un etat que le contrat rend structurellement inatteignable
-// par ses propres entrees — `managerOf[0]` ne peut PAS etre ecrit par
-// `setManager`, dont la garde est `_epoch > currentEpoch()` — et seul
-// `vm.store` y donne acces. F8 exige un depot au-dela de 2^72 - 1, hors
-// de portee du plafond 21M de `MockWrappedBTC`. F6 est le seul des
-// quatre qui aurait pu vivre en TypeScript ; il reste ici pour tenir les
-// quatre gardes dans un seul fichier lisible d'affilee. Le parcours
-// reseau de la rente et des frais reste couvert par
-// test/Pool.rent.test.ts et test/Pool.setFee.test.ts, conformement au
-// partage decrit dans test/README.md.
+// Why Solidity and not TypeScript, here. All four are stated in TIME
+// and INTERNAL STATE, never in user journeys. F5 requires emptying the
+// pool IN THE MIDDLE of a rent stream and holding the clock to the
+// second to compare a carry-over to the wei. F7 requires reaching a
+// state the contract makes structurally unreachable through its own
+// inputs (`managerOf[0]` CANNOT be written by `setManager`, whose guard
+// is `_epoch > currentEpoch()`) and only `vm.store` gives access. F8
+// requires a deposit beyond 2^72 - 1, out of reach of the 21M cap of
+// `MockWrappedBTC`. F6 is the only one of the four that could have
+// lived in TypeScript; it stays here to keep the four guards in a single
+// file readable in one go. The network journey of rent and fees
+// stays covered by test/Pool.rent.test.ts and
+// test/Pool.setFee.test.ts, per the split described in
+// test/README.md.
 //
-// Chaque test est en deux temps : le commentaire decrit l'attaque TELLE
-// QU'ELLE REUSSISSAIT avant le correctif, et l'assertion epingle ce que
-// le contrat fait desormais.
+// Each test has two parts: the comment describes the attack AS IT
+// SUCCEEDED before the fix, and the assertion pins what the contract
+// does now.
 
 // ---------------------------------------------------------------------------
-// F5 — La rente en cours brulee dans l'adresse morte
+// F5: The running rent burned into the dead address
 //
-// L'attaque telle qu'elle reussissait : si tous les LP sortent pendant un
-// flux, `totalSupply()` retombe a `MINIMUM_LIQUIDITY`, les 1000 parts de
-// l'adresse morte, qui ne reclamera jamais rien. Le temps passait.
-// `_updateRent` avancait quand meme `accPerShare` de `dt * rentRate /
-// totalSupply` : toute la queue du flux etait attribuee a l'adresse
-// morte, donc perdue pour de bon. Le garde-fou `rentLeftOver` ne
-// couvrait que le cas ou `notifyRent` arrive sur un pool DEJA vide, pas
-// celui ou le pool se vide PENDANT le flux. Aucune malveillance n'etait
-// requise : il suffisait que les LP sortent tous, ce que le protocole
-// leur garantit de pouvoir faire a tout instant, meme en pause.
+// The attack as it succeeded: if all LPs exit during a stream,
+// `totalSupply()` falls back to `MINIMUM_LIQUIDITY`, the 1000 shares of
+// the dead address, which will never claim anything. Time kept passing.
+// `_updateRent` still advanced `accPerShare` by `dt * rentRate /
+// totalSupply`: the whole tail of the stream was attributed to the dead
+// address, hence lost for good. The `rentLeftOver` guard only covered
+// the case where `notifyRent` lands on an ALREADY empty pool, not the
+// one where the pool empties DURING the stream. No malice was needed:
+// all LPs merely had to leave, which the protocol guarantees they can
+// do at any time, even when paused.
 // ---------------------------------------------------------------------------
 
 contract PoolRentLeftOverOnEmptyPoolTest is Test, PoolTestBase {
 
   uint256 internal constant SEED = 100e8;
   uint256 internal constant EPOCH = 14400;
-  uint256 internal constant RENT = 14400e18; // rentRate tombe sur 1e36 pile
+  uint256 internal constant RENT = 14400e18; // rentRate lands on exactly 1e36
   uint256 internal constant SCALE = 1e18;
 
   address internal constant LP2 = address(0xB0B2);
 
-  // Instant de la sortie totale des LP, et instant du reveil. La tranche
-  // [exitTs, wakeTs] est celle qui etait perdue.
+  // Instant of the LPs' full exit, and instant of the wake-up. The slice
+  // [exitTs, wakeTs] is the one that used to be lost.
   uint256 internal exitTs;
   uint256 internal wakeTs;
 
   function setUp() public override {
     super.setUp();
-    pool.setAuction(address(this)); // le test joue l'enchere
-    pool.addLiquidity(0, SEED, 0);  // address(this) devient l'unique LP
+    pool.setAuction(address(this)); // the test plays the auction
+    pool.addLiquidity(0, SEED, 0);  // address(this) becomes the sole LP
   }
 
   function _notify(uint256 amount) internal {
@@ -72,16 +72,16 @@ contract PoolRentLeftOverOnEmptyPoolTest is Test, PoolTestBase {
     pool.notifyRent(amount);
   }
 
-  // Touche minimale qui declenche `_updateRent` sans bouger totalSupply :
-  // un transfert de zero vers soi-meme. C'est la meme convention que
+  // Minimal touch that triggers `_updateRent` without moving totalSupply:
+  // a zero transfer to self. Same convention as
   // test/Pool.rent.t.sol.
   function _touch() internal {
     pool.transfer(address(this), 0);
   }
 
-  // Amorce le flux, laisse courir un quart d'epoch, fait sortir l'unique
-  // LP, puis laisse courir un quart d'epoch de plus sur un pool ou seule
-  // l'adresse morte detient des parts.
+  // Seed the stream, let a quarter epoch run, make the sole LP exit,
+  // then let another quarter epoch run on a pool where only the dead
+  // address holds shares.
   function _emptyThePoolMidStream() internal {
     _notify(RENT);
     uint256 start = pool.rentLastUpdate();
@@ -96,38 +96,38 @@ contract PoolRentLeftOverOnEmptyPoolTest is Test, PoolTestBase {
   }
 
   function test_FixtureLeavesOnlyTheDeadAddressHoldingShares() public {
-    // Prealable rendu explicite : sans lui, les tests suivants
-    // passeraient sur un pool encore peuple et n'etabliraient rien.
+    // Explicit precondition: without it, the following tests would pass
+    // on a pool that is still populated and would establish nothing.
     _emptyThePoolMidStream();
 
     assertEq(
       pool.totalSupply(),
       pool.MINIMUM_LIQUIDITY(),
-      "fixture : apres la sortie totale, seules les 1000 parts de l'adresse morte doivent rester"
+      "fixture: after the full exit, only the dead address's 1000 shares must remain"
     );
   }
 
   function test_AccPerShareDoesNotAdvanceWhileOnlyTheDeadAddressHoldsShares() public {
-    // LA verite de F5. Avant, cette valeur montait de `dt * rentRate /
-    // 1000`, et chaque unite gagnee etait une unite due a une adresse
-    // qui ne reclamera jamais.
+    // THE truth of F5. Before, this value rose by `dt * rentRate /
+    // 1000`, and every unit earned was a unit owed to an address
+    // that will never claim.
     _emptyThePoolMidStream();
     uint256 accAtExit = pool.accPerShare();
 
-    _touch(); // declenche `_updateRent` sur le pool vide
+    _touch(); // triggers `_updateRent` on the empty pool
 
     assertEq(
       pool.accPerShare(),
       accAtExit,
-      "F5 : l'accumulateur ne doit pas avancer quand seule l'adresse morte detient des parts"
+      "F5: the accumulator must not advance when only the dead address holds shares"
     );
   }
 
   function test_TheRentOfTheEmptyPeriodIsParkedInRentLeftOver() public {
-    // L'autre moitie de F5 : la rente n'est pas seulement soustraite a
-    // l'adresse morte, elle est CONSERVEE. Un correctif qui se
-    // contenterait de figer `accPerShare` sans reporter la tranche
-    // perdrait exactement le meme MRN, plus discretement.
+    // The other half of F5: the rent is not merely subtracted from the
+    // dead address, it is CONSERVED. A fix that would just freeze
+    // `accPerShare` without carrying the slice over would lose exactly the
+    // same MRN, more quietly.
     _emptyThePoolMidStream();
     uint256 rate = pool.rentRate();
 
@@ -136,62 +136,62 @@ contract PoolRentLeftOverOnEmptyPoolTest is Test, PoolTestBase {
     assertEq(
       pool.rentLeftOver(),
       (wakeTs - exitTs) * rate / SCALE,
-      "F5 : la tranche ecoulee sur un pool vide doit etre reportee dans rentLeftOver, au wei pres"
+      "F5: the slice elapsed on an empty pool must be carried into rentLeftOver, to the wei"
     );
   }
 
   function test_RentLastUpdateIsRecalibratedSoTheTrancheIsCountedOnce() public {
-    // Le piege du report : si `rentLastUpdate` n'avancait pas, la meme
-    // tranche serait re-reportee a chaque touche et `rentLeftOver`
-    // gonflerait sans contrepartie.
+    // The carry-over trap: if `rentLastUpdate` did not advance, the same
+    // slice would be re-carried on every touch and `rentLeftOver` would
+    // inflate with no counterpart.
     _emptyThePoolMidStream();
     _touch();
     uint256 parkedOnce = pool.rentLeftOver();
 
-    _touch(); // seconde touche, au MEME instant
+    _touch(); // second touch, at the SAME instant
 
     assertEq(
       pool.rentLeftOver(),
       parkedOnce,
-      "F5 : une seconde touche au meme instant ne doit rien reporter de plus"
+      "F5: a second touch at the same instant must carry nothing more"
     );
   }
 
   function test_ClaimableAgreesWithTheWritingPathOnAnEmptyPool() public {
-    // Le piege signale par l'audit : `_accProjected` est partagee entre
-    // `claimable()` et le chemin ecrivain. Si la condition F5 n'etait
-    // posee que du cote ecrivain, la vue promettrait a l'adresse morte
-    // une rente que `claimRent` ne payerait jamais. On interroge donc
-    // la vue sur l'adresse morte elle-meme, le seul porteur restant.
+    // The trap flagged by the audit: `_accProjected` is shared between
+    // `claimable()` and the writer path. If the F5 condition were only
+    // set on the writer side, the view would promise the dead address a
+    // rent that `claimRent` would never pay. So query the view on the dead
+    // address itself, the only remaining holder.
     //
-    // L'assertion se prend sur l'accumulateur ECRIT, pas sur une seconde
-    // lecture de la vue. Comparer `claimable()` avant et apres une touche
-    // ne discriminerait RIEN : sur le contrat non corrige, la touche fait
-    // avancer `accPerShare` jusqu'a la valeur que la vue projetait deja,
-    // et les deux lectures coincideraient tout autant. Ce qui separe les
-    // deux contrats, c'est l'ecart entre la PROJECTION et l'etat ecrit
-    // apres un quart d'epoch ecoule a vide : nul ici, strictement positif
-    // avant le correctif.
+    // The assertion is taken on the WRITTEN accumulator, not on a second
+    // read of the view. Comparing `claimable()` before and after a touch
+    // would discriminate NOTHING: on the unfixed contract, the touch
+    // advances `accPerShare` to the value the view already projected, and
+    // both reads would coincide just as well. What separates the two
+    // contracts is the gap between the PROJECTION and the state written
+    // after a quarter epoch elapsed empty: zero here, strictly positive
+    // before the fix.
     _emptyThePoolMidStream();
     address dead = 0x000000000000000000000000000000000000dEaD;
 
     assertEq(
       pool.claimable(dead),
       pool.balanceOf(dead) * pool.accPerShare() / SCALE,
-      "F5 : claimable() ne doit rien projeter au-dela de l'accumulateur ecrit quand seule l'adresse morte detient des parts"
+      "F5: claimable() must not project anything beyond the written accumulator when only the dead address holds shares"
     );
   }
 
   function test_TheParkedRentIsFoldedIntoTheNextStream() public {
-    // La finalite du report : la rente rejoint le flux suivant et
-    // retombe sur de vrais LP. Sans cette derniere marche, `rentLeftOver`
-    // serait un cimetiere plutot qu'une salle d'attente.
+    // The purpose of the carry-over: the rent joins the next stream and
+    // lands on real LPs. Without this last step, `rentLeftOver` would be
+    // a graveyard rather than a waiting room.
     _emptyThePoolMidStream();
     _touch();
     uint256 parked = pool.rentLeftOver();
-    assertGt(parked, 0, "fixture : la tranche reportee doit etre non nulle");
+    assertGt(parked, 0, "fixture: the carried slice must be nonzero");
 
-    // Un LP revient, puis l'enchere notifie un nouveau flux.
+    // An LP comes back, then the auction notifies a new stream.
     wbtc.transfer(LP2, SEED);
     cbbtc.transfer(LP2, SEED);
     lbtc.transfer(LP2, SEED);
@@ -209,21 +209,21 @@ contract PoolRentLeftOverOnEmptyPoolTest is Test, PoolTestBase {
     assertEq(
       pool.rentRate(),
       (RENT + leftOverBeforeNotify + tailBeforeNotify) * SCALE / EPOCH,
-      "F5 : le nouveau taux doit inclure la tranche reportee, sinon le report ne sert a rien"
+      "F5: the new rate must include the carried slice, otherwise the carry is pointless"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// F6 — L'owner peut preempter tous les mandats
+// F6: The owner can preempt every mandate
 //
-// L'attaque telle qu'elle reussissait : tant que `auction` vaut
-// `address(0)`, l'owner pouvait nommer un gestionnaire pour N'IMPORTE
-// QUELLE epoch future, autant de fois qu'il voulait, et `managerOf` n'est
-// jamais reecrivable. Un owner malveillant reservait les N prochains
-// mandats avant de brancher l'enchere ; chaque reglement de ces epochs
-// heurtait ensuite `ManagerAlreadySet` a l'interieur de `_settle`, ce qui
-// rejouait exactement la brique de F1 avec un autre declencheur.
+// The attack as it succeeded: while `auction` is `address(0)`, the
+// owner could name a manager for ANY future epoch, as many times as
+// wanted, and `managerOf` is never rewritable. A malicious owner
+// reserved the next N mandates before plugging in the auction;
+// every settlement of those epochs then hit `ManagerAlreadySet`
+// inside `_settle`, replaying exactly the F1 brick with another
+// trigger.
 // ---------------------------------------------------------------------------
 
 contract PoolOwnerEpochBoundTest is Test, PoolTestBase {
@@ -231,94 +231,94 @@ contract PoolOwnerEpochBoundTest is Test, PoolTestBase {
   address internal constant SQUATTER = address(uint160(0x5A11));
 
   function test_OwnerCannotNominateBeyondTheNextEpoch() public {
-    // Le squat, joue tel quel : l'owner vise l'epoch 2 alors que
-    // l'epoch courante est 0. L'erreur porte le plafond, pour que
-    // l'appelant sache ou s'arreter sans relire le contrat.
+    // The squat, played as is: the owner targets epoch 2 while the
+    // current epoch is 0. The error carries the ceiling, so the caller
+    // knows where to stop without rereading the contract.
     vm.expectRevert(abi.encodeWithSelector(Pool.OwnerEpochTooFar.selector, uint256(1)));
     pool.setManager(2, SQUATTER);
   }
 
   function test_OwnerCannotReserveAFarAwayMandate() public {
-    // La forme longue de la meme attaque, celle du script d'attaque :
-    // dix mandats d'avance. La garde ne depend pas de la distance.
+    // The long form of the same attack, the one from the attack script:
+    // ten mandates ahead. The guard does not depend on distance.
     vm.expectRevert(abi.encodeWithSelector(Pool.OwnerEpochTooFar.selector, uint256(1)));
     pool.setManager(10, SQUATTER);
   }
 
   function test_OwnerCanStillNominateTheNextEpoch() public {
-    // La contrepartie, sans laquelle la garde fermerait l'amorcage : la
-    // voie owner reste ouverte sur l'epoch suivante, la seule dont
-    // l'enchere n'a pas encore eu le temps de s'occuper.
+    // The counterpart, without which the guard would close the seeding:
+    // the owner path stays open on the next epoch, the only one the
+    // auction has not yet had time to take care of.
     pool.setManager(1, SQUATTER);
 
     assertEq(
       pool.managerOf(1),
       SQUATTER,
-      "F6 : la voie d'amorcage doit rester ouverte sur currentEpoch() + 1"
+      "F6: the seeding route must stay open on currentEpoch() + 1"
     );
   }
 
   function test_TheOwnerBoundMovesWithTheClockNotWithTheCaller() public {
-    // Ce que la garde coute reellement a l'owner : une epoch de temps
-    // reel par mandat. Le plafond suit l'horloge, il ne se negocie pas.
+    // What the guard really costs the owner: one epoch of real time per
+    // mandate. The ceiling follows the clock, it is not negotiable.
     vm.warp(pool.GENESIS() + 9 * pool.EPOCH_DURATION());
     pool.setManager(10, SQUATTER);
 
     assertEq(
       pool.managerOf(10),
       SQUATTER,
-      "F6 : l'epoch 10 devient nommable une fois l'epoch 9 commencee, pas avant"
+      "F6: epoch 10 becomes nameable once epoch 9 has begun, not before"
     );
   }
 
   function test_TheAuctionPathIsNotBoundByF6() public {
-    // La garde ne vise QUE la voie d'amorcage. L'enchere, elle, ne
-    // derive `pendingEpoch` que de son propre `sellingEpoch`, toujours
-    // egal a `currentEpoch() + 1` : lui imposer un second plafond
-    // creerait une deuxieme horloge a garder synchronisee. Ici
-    // `address(this)` est branche comme enchere et vise l'epoch 5.
+    // The guard targets ONLY the seeding path. The auction derives
+    // `pendingEpoch` solely from its own `sellingEpoch`, always equal to
+    // `currentEpoch() + 1`: imposing a second ceiling on it would create
+    // a second clock to keep in sync. Here `address(this)` is plugged in
+    // as the auction and targets epoch 5.
     pool.setAuction(address(this));
     pool.setManager(5, SQUATTER);
 
     assertEq(
       pool.managerOf(5),
       SQUATTER,
-      "F6 : la voie enchere n'est pas bornee, la garde ne vise que l'amorcage owner"
+      "F6: the auction route is not bounded, the guard targets only the owner seeding"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// F7 — `setFee` inaccessible pendant l'epoch 0
+// F7: `setFee` unreachable during epoch 0
 //
-// L'attaque telle qu'elle reussissait — ce n'en est pas une, c'est un
-// deni de service contre le protocole lui-meme : `lastSetFeeEpoch` valait
-// 0 a l'initialisation et `currentEpoch()` vaut 0 pendant la premiere
-// epoch. La garde `require(lastSetFeeEpoch != epoch,
-// FeeAlreadySetThisEpoch())` etait donc FAUSSE d'emblee, et le
-// gestionnaire de l'epoch 0 recevait `FeeAlreadySetThisEpoch` sans avoir
-// rien ecrit. Symetriquement, `feeInForce()` prenait la branche du
-// mandat pendant toute l'epoch 0, sur une valeur que personne n'avait
-// choisie.
+// The attack as it succeeded: it is not one, it is a denial of
+// service against the protocol itself: `lastSetFeeEpoch` was 0 at
+// initialization and `currentEpoch()` is 0 during the first epoch.
+// The guard `require(lastSetFeeEpoch != epoch,
+// FeeAlreadySetThisEpoch())` was therefore FALSE from the start, and
+// the epoch 0 manager received `FeeAlreadySetThisEpoch` without having
+// written anything. Symmetrically, `feeInForce()` took the mandate
+// branch throughout epoch 0, on a value nobody had
+// chosen.
 //
-// L'etat teste ici — `managerOf[0]` non nul — est STRUCTURELLEMENT
-// inatteignable par les entrees du contrat : `setManager` exige `_epoch >
-// currentEpoch()`, donc l'epoch 0 n'aura jamais de gestionnaire elu. Il
-// est pose par `vm.store`, et le slot est trouve par balayage plutot
-// qu'en codant en dur un numero que le moindre reordonnancement de
-// champs invaliderait en silence. C'est la meme demarche que le
-// `_findFeeSlot()` de test/Pool.feeInForce.t.sol.
+// The state tested here, `managerOf[0]` nonzero, is STRUCTURALLY
+// unreachable through the contract's inputs: `setManager` requires
+// `_epoch > currentEpoch()`, so epoch 0 will never have an elected
+// manager. It is set with `vm.store`, and the slot is found by scanning
+// rather than hard-coding a number that the slightest field reordering
+// would silently invalidate. Same approach as the `_findFeeSlot()` of
+// test/Pool.feeInForce.t.sol.
 // ---------------------------------------------------------------------------
 
 contract PoolFirstEpochFeeTest is Test, PoolTestBase {
 
   address internal constant MANAGER = address(uint160(0xA11CE));
-  uint256 internal constant MANDATE_FEE_NUM = 3; // dans la bande, != nominal (5)
+  uint256 internal constant MANDATE_FEE_NUM = 3; // in the band, != nominal (5)
 
-  // Balaye les trente premiers slots a la recherche du mapping
-  // `managerOf`, et y ecrit MANAGER pour l'epoch 0. Un mapping declare au
-  // slot `s` range sa cle `k` en `keccak256(abi.encode(k, s))`. Chaque
-  // slot visite est restaure avant de passer au suivant, sauf le bon.
+  // Scan the first thirty slots for the `managerOf` mapping, and write
+  // MANAGER there for epoch 0. A mapping declared at slot `s` stores its
+  // key `k` at `keccak256(abi.encode(k, s))`. Every visited slot is
+  // restored before moving to the next, except the right one.
   function _forgeManagerOfEpochZero() internal {
     for (uint256 s = 0; s < 30; s++) {
       bytes32 entry = keccak256(abi.encode(uint256(0), s));
@@ -327,36 +327,36 @@ contract PoolFirstEpochFeeTest is Test, PoolTestBase {
       if (pool.managerOf(0) == MANAGER) return;
       vm.store(address(pool), entry, original);
     }
-    revert("sonde: mapping managerOf introuvable dans les slots 0..29");
+    revert("probe: managerOf mapping not found in slots 0..29");
   }
 
   function test_LastSetFeeEpochIsSeededToTheNeverSetSentinel() public view {
-    // La correction, lue directement. Le zero par defaut etait un numero
-    // d'epoch REEL, et c'est tout le probleme : une sentinelle doit etre
-    // hors du domaine qu'elle sentinelle.
+    // The fix, read directly. The default zero was a REAL epoch number,
+    // and that is the whole problem: a sentinel must lie outside the domain
+    // it flags.
     assertEq(
       uint256(pool.lastSetFeeEpoch()),
       uint256(type(uint32).max),
-      "F7 : le constructeur doit poser la sentinelle 'aucun tarif de mandat jamais pose'"
+      "F7: the constructor must set the sentinel 'no mandate fee ever set'"
     );
   }
 
   function test_TheSentinelDoesNotCollideWithTheFirstEpoch() public view {
-    // La propriete qui compte, dite sans reference a la valeur choisie :
-    // un contrat qui remplacerait la sentinelle par une autre valeur
-    // hors domaine passerait encore ici, et c'est voulu.
+    // The property that matters, stated without reference to the chosen
+    // value: a contract that replaced the sentinel with another
+    // out-of-domain value would still pass here, and that is intended.
     assertTrue(
       uint256(pool.lastSetFeeEpoch()) != pool.currentEpoch(),
-      "F7 : la sentinelle ne doit pas coincider avec l'epoch courante au deploiement"
+      "F7: the sentinel must not coincide with the current epoch at deployment"
     );
   }
 
   function test_TheFirstEpochManagerCanSetTheFee() public {
-    // LA verite de F7, jouee sur l'etat que le contrat ne sait pas
-    // produire lui-meme. Avant, cet appel revertait
-    // `FeeAlreadySetThisEpoch` sans qu'aucun tarif n'ait ete ecrit.
+    // THE truth of F7, played on the state the contract cannot produce
+    // itself. Before, this call reverted `FeeAlreadySetThisEpoch` without
+    // any rate having been written.
     _forgeManagerOfEpochZero();
-    vm.warp(pool.GENESIS() + 1); // offset 1 s, sous PRIORITY_WINDOW (12 s)
+    vm.warp(pool.GENESIS() + 1); // offset 1 s, below PRIORITY_WINDOW (12 s)
 
     vm.prank(MANAGER);
     pool.setFee(MANDATE_FEE_NUM);
@@ -364,14 +364,14 @@ contract PoolFirstEpochFeeTest is Test, PoolTestBase {
     assertEq(
       pool.feeInForce(),
       MANDATE_FEE_NUM,
-      "F7 : le gestionnaire de l'epoch 0 doit pouvoir poser son tarif une fois"
+      "F7: the epoch 0 manager must be able to set their fee once"
     );
   }
 
   function test_TheUnicityGuardStillClosesAfterTheFirstWrite() public {
-    // La contrepartie : la sentinelle ouvre la porte UNE fois, elle ne
-    // la desactive pas. Un correctif qui aurait simplement retire la
-    // garde passerait le test precedent et echouerait celui-ci.
+    // The counterpart: the sentinel opens the door ONCE, it does not
+    // disable it. A fix that simply removed the guard would pass the
+    // previous test and fail this one.
     _forgeManagerOfEpochZero();
     vm.warp(pool.GENESIS() + 1);
     vm.prank(MANAGER);
@@ -384,37 +384,37 @@ contract PoolFirstEpochFeeTest is Test, PoolTestBase {
   }
 
   function test_FeeInForceIsNominalDuringTheFirstEpochBeforeAnySetFee() public view {
-    // L'autre lecteur de `lastSetFeeEpoch`. Avant, la comparaison etait
-    // vraie a l'epoch 0 et la vue prenait la branche du mandat ; le
-    // chiffre coincidait par accident, parce que le constructeur pose
-    // `feeNum = NOMINAL_FEE_NUM`. La sentinelle rend le repli explicite.
+    // The other reader of `lastSetFeeEpoch`. Before, the comparison was
+    // true at epoch 0 and the view took the mandate branch; the figure
+    // coincided by accident, because the constructor sets
+    // `feeNum = NOMINAL_FEE_NUM`. The sentinel makes the fallback explicit.
     assertEq(
       pool.feeInForce(),
       pool.NOMINAL_FEE_NUM(),
-      "F7 : sans tarif de mandat, la vue doit prendre la branche nominale des l'epoch 0"
+      "F7: with no mandate fee, the view must take the nominal branch from epoch 0"
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// F8 — Amorcage sans garde d'overflow uint72
+// F8: Seeding without a uint72 overflow guard
 //
-// L'attaque telle qu'elle reussissait — inatteignable avec le panier
-// actuel, et c'est precisement le point : la branche `supply == 0`
-// d'`addLiquidity` faisait `_setReserves(uint72(amounts[0]), ...)` sans
-// le `require(... <= type(uint72).max, ReserveOverflow())` que la branche
-// normale applique. Un depot au-dela de 2^72 - 1 aurait donc ete tronque
-// EN SILENCE : le deposant recevait `3 * _amount - MINIMUM_LIQUIDITY`
-// parts sur un pool dont les reserves n'enregistraient que le reste
-// modulo 2^72. Le plafond de 21M de WBTC/cbBTC/LBTC le rendait
-// inatteignable, mais c'etait une dependance implicite au JETON, pas une
-// invariante du POOL.
+// The attack as it succeeded: unreachable with the current basket, and
+// that is precisely the point: the `supply == 0` branch of
+// `addLiquidity` did `_setReserves(uint72(amounts[0]), ...)` without the
+// `require(... <= type(uint72).max, ReserveOverflow())` that the normal
+// branch applies. A deposit beyond 2^72 - 1 would therefore have been
+// truncated SILENTLY: the depositor received `3 * _amount -
+// MINIMUM_LIQUIDITY` shares on a pool whose reserves only recorded the
+// remainder modulo 2^72. The 21M cap of WBTC/cbBTC/LBTC made it
+// unreachable, but that was an implicit dependency on the TOKEN, not an
+// invariant of the POOL.
 //
-// La demonstration exige un jeton 8 decimales SANS plafond :
-// `MockWrappedBTC` s'arrete a 21M (2,1e15), tres en dessous de 2^72
-// (4,7e21). `MockReentrantBTC` n'a pas de cap et satisfait les gardes du
-// constructeur du Pool (trois adresses distinctes, non nulles, 8
-// decimales, distinctes de MRN).
+// The demonstration requires an 8-decimal token WITHOUT a cap:
+// `MockWrappedBTC` stops at 21M (2.1e15), far below 2^72
+// (4.7e21). `MockReentrantBTC` has no cap and satisfies the Pool
+// constructor guards (three distinct nonzero addresses, 8
+// decimals, distinct from MRN).
 // ---------------------------------------------------------------------------
 
 contract PoolBootstrapOverflowTest is Test {
@@ -445,23 +445,23 @@ contract PoolBootstrapOverflowTest is Test {
   }
 
   function test_BootstrapAboveTheUint72CeilingRevertsReserveOverflow() public {
-    // Le depot qui debordait en silence. La garde parle desormais, avec
-    // la MEME erreur que la branche normale : un appelant n'a pas a
-    // savoir par quelle branche il est passe.
+    // The deposit that used to overflow silently. The guard now speaks,
+    // with the SAME error as the normal branch: a caller need not know
+    // which branch it went through.
     vm.expectRevert(Pool.ReserveOverflow.selector);
     pool.addLiquidity(0, OVER_UINT72, 0);
   }
 
   function test_BootstrapAtTheUint72CeilingIsStillAccepted() public {
-    // La frontiere, cote ouvert. Une garde ecrite en `<` au lieu de
-    // `<=` passerait le test precedent et fermerait a tort le plus gros
-    // depot representable.
+    // The boundary, open side. A guard written with `<` instead of
+    // `<=` would pass the previous test and wrongly close the largest
+    // representable deposit.
     pool.addLiquidity(0, uint256(type(uint72).max), 0);
 
     assertEq(
       uint256(pool.reserves(0)),
       uint256(type(uint72).max),
-      "F8 : le plafond exact doit rester deposable, la garde borne, elle n'ampute pas"
+      "F8: the exact ceiling must remain depositable, the guard bounds, it does not truncate"
     );
   }
 }

@@ -22,19 +22,19 @@ using SafeERC20 for IERC20;
 ///      no longer a permanent brick: `_settle` detects the expired
 ///      mandate and refunds the captured bidder (F1).
 ///
-/// AUDIT F1/F2/F3 — trois failles corrigees dans ce fichier :
-///   F1 : un `pendingEpoch` perime faisait reverter `_settle` pour
-///        toujours (`Pool.EpochAlreadyStarted`), l'enchere etait morte
-///        et le MRN du gagnant capture etait piege sans aucun chemin de
-///        sortie. `_settle` rembourse desormais et purge le slot.
-///   F2 : `settle()` passait `highBidder` (le meneur de l'enchere
-///        COURANTE) a `_settle`, qui nommait donc le mauvais gagnant
-///        pour `pendingEpoch`. Le gagnant capture est maintenant
-///        memorise dans `pendingBidder`.
-///   F3 : `settle()` n'avait aucune garde temporelle : n'importe qui
-///        pouvait, dans une seule transaction, poser `minOpeningBid`
-///        puis regler, et rafler le mandat au prix plancher. La
-///        fermeture de la fenetre est desormais exigee.
+/// AUDIT F1/F2/F3: three flaws fixed in this file:
+///   F1: a stale `pendingEpoch` made `_settle` revert forever
+///        (`Pool.EpochAlreadyStarted`), the auction was dead and the
+///        captured winner's MRN was trapped with no exit path.
+///        `_settle` now refunds and purges the slot.
+///   F2: `settle()` passed `highBidder` (the leader of the CURRENT
+///        auction) to `_settle`, which thus named the wrong winner
+///        for `pendingEpoch`. The captured winner is now stored in
+///        `pendingBidder`.
+///   F3: `settle()` had no time guard: anyone could, in a single
+///        transaction, set `minOpeningBid` then settle, and grab the
+///        mandate at the floor price. Closing of the window is now
+///        required.
 contract Auction {
 
   uint256 internal immutable genesis;
@@ -358,7 +358,7 @@ contract Auction {
   ///      settle and no live auction either, which is what a second
   ///      consecutive call hits.
   ///
-  ///      F3 — the capture branch now requires the bidding window of
+  ///      F3, the capture branch now requires the bidding window of
   ///      `sellingEpoch` to be closed. What was possible before: bid
   ///      `minOpeningBid` and call `settle()` in the SAME transaction,
   ///      at the first second of the window. The caller became manager
@@ -408,7 +408,7 @@ contract Auction {
   ///      nominates the manager, emits `Settled`, then clears both the
   ///      pending slot and the live auction state.
   ///
-  ///      F1 — expired-mandate branch. `pendingEpoch` is written from
+  ///      F1, expired-mandate branch. `pendingEpoch` is written from
   ///      `sellingEpoch`, and `sellingEpoch` is only ever assigned
   ///      `currentEpoch() + 1`. So a `pendingEpoch` that differs from
   ///      `currentEpoch() + 1` is necessarily STRICTLY BELOW it, i.e.
@@ -435,7 +435,7 @@ contract Auction {
   ///      `currentEpoch() + 1` before `setAuction` is wired, and the
   ///      auction may then sell that very epoch. Without this arm,
   ///      `pool.setManager` would revert `ManagerAlreadySet` before the
-  ///      zeroing at the end of this function — the F1 brick again,
+  ///      zeroing at the end of this function, the F1 brick again,
   ///      with a different trigger, holding the bidder's MRN hostage
   ///      until the epoch rolls over. Folding it into the expired
   ///      branch is what makes `Pool.ManagerAlreadySet` genuinely

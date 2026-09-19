@@ -1,88 +1,87 @@
 # Merion
 
-DEX Bitcoin sans oracle sur Base, adossé à une enchère de mandat.
+Oracle-free Bitcoin DEX on Base, backed by a mandate auction.
 
-Merion échange trois wrappers de BTC à cibles égales, WBTC, cbBTC et LBTC, sur
-une courbe à produit constant. Le pool ne lit jamais de prix externe : il price
-par ses réserves. A pool équilibré, le protocole vend le flux de frais : toutes les
-4 heures, le droit de fixer le tarif de swap du mandat suivant est vendu au plus
-offrant, payé d'avance dans le token natif MRN. A protocole déséquilibré, il vend le 
-droit d'arbitrage.
-30 % du produit de l'enchère sont brûlés, 70 % leur sont reversés sous forme de
-loyer streamé sur le mandat.
+Merion swaps three BTC wrappers at equal targets, WBTC, cbBTC and LBTC, on a
+constant-product curve. The pool never reads an external price: it prices
+from its reserves. When the pool is balanced, the protocol sells the fee flow: every
+4 hours, the right to set the swap fee for the next mandate is sold to the
+highest bidder, paid upfront in the native MRN token. When the pool is unbalanced, the
+protocol sells the arbitrage right instead.
+30% of the auction proceeds are burned, and 70% is paid out to LPs as
+rent streamed over the mandate.
 
-Le mécanisme d'enchère est l'**am-AMM** (Adams & Moallemi, 2024, arXiv 2403.03367),
-déjà livré en production par Bunni v2 ; l'article fondateur le présente comme un
-levier de liquidité pour le pool. Le différenciateur de Merion n'est pas le choix
-du LBTC en soi, mais l'infrastructure qui permet de l'intégrer : les pools BTC
-existants à trois wrappers (Curve) ne portent que des wrappers statiques comme
-le tBTC, Merion accueille dans le même pool un BTC productif.
+The auction mechanism is the **am-AMM** (Adams & Moallemi, 2024, arXiv 2403.03367),
+already shipped in production by Bunni v2; the founding paper presents it as a
+liquidity lever for the pool. Merion's differentiator is not the choice
+of LBTC in itself, but the infrastructure that allows it to be integrated: existing
+three-wrapper BTC pools (Curve) only carry static wrappers such as
+tBTC, whereas Merion hosts a yield-bearing BTC in the same pool.
 
-Projet de certification **RS6515** (Alyra, développeur blockchain). Version 1,
-déployée sur Base Sepolia, non auditée, non destinée à la production.
-
----
-
-## Layout du dépôt
-
-Monorepo à deux paquets npm indépendants, plus la documentation de référence.
-
-| Dossier | Contenu |
-|---|---|
-| `backend/` | Contrats Solidity, suite de tests deux couches (Hardhat + Foundry), modules de déploiement Ignition, scripts d'attaque. |
-| `frontend/` | dApp Next.js 16 / React 19 / wagmi 3, câblée sur Hardhat local (31337) et Base Sepolia (84532). |
-| `docs/` | Documentation de référence v1 (architecture, constantes, mécanique d'enchère, tests, roadmap). Point d'entrée : `docs/README.md`. |
-| `.github/workflows/` | CI : tests + couverture + non-régression de gaz au backend, `build` + `tsc` au frontend. |
+Certification project **RS6515** (Alyra, blockchain developer). Version 1,
+deployed on Base Sepolia, unaudited, not intended for production.
 
 ---
 
-## Les cinq contrats
+## Repository layout
 
-Solidity `0.8.36`, `viaIR`, OpenZeppelin `^5.6.1`. Sources dans `backend/contracts/`.
+Monorepo with two independent npm packages, plus the reference documentation.
 
-| Contrat | Rôle |
+| Folder | Contents |
 |---|---|
-| `Pool.sol` | AMM à produit constant sur trois actifs. Parts LP en ERC-20, frais modulables par epoch, bandes de composition, loyer LP streamé en MRN. Cœur du protocole. |
-| `Auction.sol` | Enchère ascendante ouverte en MRN sur la nomination du gestionnaire du mandat suivant. Seul appelant de `setManager` et `notifyRent` une fois câblée. |
-| `MRN.sol` | ERC-20 natif, 100 M frappés au constructeur, `ERC20Burnable`. **Aucune fonction de mint** post-déploiement. |
-| `MockWrappedBTC.sol` | WBTC, cbBTC, LBTC pour le test et le testnet. 8 décimales, `ERC20Capped` à 21 M par instance. `mint` sans permission (mock seulement). |
-| `MrnFaucet.sol` | Réservoir pré-financé de 1 M MRN (`scripts/seed-faucet.ts`), `drip()` de 5 000 MRN, une fois toutes les 8 h par adresse. Démo et jury, pas production. |
+| `backend/` | Solidity contracts, two-layer test suite (Hardhat + Foundry), Ignition deployment modules, attack scripts. |
+| `frontend/` | Next.js 16 / React 19 / wagmi 3 dApp, wired to local Hardhat (31337) and Base Sepolia (84532). |
+| `docs/` | v1 reference documentation (architecture, constants, auction mechanics, tests, roadmap). Entry point: `docs/README.md`. |
+| `.github/workflows/` | CI: tests + coverage + gas regression check on the backend, `build` + `tsc` on the frontend. |
 
-Couplage : l'Auction appelle le Pool (câblage `setAuction`, un seul coup) ; le
-Pool tire le MRN du loyer en PULL sur l'approbation posée au constructeur de
-l'Auction.
+---
 
-### Paramètres livrés
+## The five contracts
 
-Source de vérité : `backend/ignition/modules/pool.ts` et `auction.ts`, puis les
-contrats. Le carnet de projet argumente, le code tranche. Détail et
-justifications dans `docs/Détermination des constantes.md`.
+Solidity `0.8.36`, `viaIR`, OpenZeppelin `^5.6.1`. Sources in `backend/contracts/`.
 
-| Constante | Valeur | Note |
+| Contract | Role |
+|---|---|
+| `Pool.sol` | Constant-product AMM over three assets. ERC-20 LP shares, fees adjustable per epoch, composition bands, LP rent streamed in MRN. Core of the protocol. |
+| `Auction.sol` | Open ascending auction in MRN for nominating the next mandate's manager. Only caller of `setManager` and `notifyRent` once wired. |
+| `MRN.sol` | Native ERC-20, 100 M minted in the constructor, `ERC20Burnable`. **No mint function** after deployment. |
+| `MockWrappedBTC.sol` | WBTC, cbBTC, LBTC for testing and the testnet. 8 decimals, `ERC20Capped` at 21 M per instance. Permissionless `mint` (mock only). |
+| `MrnFaucet.sol` | Pre-funded reservoir of 1 M MRN (`scripts/seed-faucet.ts`), `drip()` of 5,000 MRN, once every 8 h per address. For demo and jury use, not production. |
+
+Coupling: the Auction calls the Pool (`setAuction` wiring, one-shot); the
+Pool pulls the rent MRN in PULL mode against the approval set in the Auction's
+constructor.
+
+### Shipped parameters
+
+Source of truth: `backend/ignition/modules/pool.ts` and `auction.ts`, then the
+contracts. Details and rationale in `docs/Determining the constants.md`.
+
+| Constant | Value | Note |
 |---|---|---|
-| `EPOCH_DURATION` | 14 400 s (4 h) | Durée du mandat. |
-| `AUCTION_WINDOW` | 900 s (15 min) | Fenêtre d'enchère, au début de l'epoch en cours, qui vend le mandat suivant. |
-| `PRIORITY_WINDOW` | 240 s (4 min) | Fenêtre exclusive du manager élu pour poser sa surcharge via `setFee`. |
-| `BID_SILENCE` | 60 s | Indice de cadencement pour le bot `settle`, pas une garde on-chain. |
-| `MAX_EXTENSION` | 0 | Soft-close (A1) non livré en v1. |
-| `NOMINAL_FEE_NUM` | 5 bp | Tarif de base, cas nominal (mandat sans acheteur). |
-| `MIN_FEE_NUM` / `MAX_FEE_NUM` | 1 bp / 50 bp | Bornes ; cap effectif du manager = 25 bp (`MAX_FEE_NUM / UNBALANCE_FACTOR`). |
-| `PROTOCOL_FEE_BPS` | 1 000 (10 %) | Part trésorerie, sur les deux régimes. |
-| bandes de composition | `floor = 13`, `ceiling = 53` (`constant`) | Chaque réserve reste strictement entre 13 % et 53 % de la somme. |
-| `MIN_OPENING_BID` | 10 MRN (10 × 10¹⁸) | Anti-clôture-à-vide, pas anti-spam. |
-| `HIGH_BID_BPS` | 11 000 | Surenchère minimale +10 %. |
-| `BURN_BPS` / `LP_BPS` | 3 000 / 7 000 | 30 % brûlés, 70 % au loyer LP (dont 0,1 % au caller de `settle`). |
-| `MINIMUM_LIQUIDITY` | 1 000 parts | Anti-inflation du premier déposant, envoyées à `0x…dEaD`. |
+| `EPOCH_DURATION` | 14,400 s (4 h) | Mandate duration. |
+| `AUCTION_WINDOW` | 900 s (15 min) | Auction window, at the start of the current epoch, which sells the next mandate. |
+| `PRIORITY_WINDOW` | 240 s (4 min) | Exclusive window for the elected manager to set their override via `setFee`. |
+| `BID_SILENCE` | 60 s | Timing hint for the `settle` bot, not an on-chain guard. |
+| `MAX_EXTENSION` | 0 | Soft close, roadmap item A1, not shipped in v1. |
+| `NOMINAL_FEE_NUM` | 5 bp | Base fee, nominal case (mandate without a buyer). |
+| `MIN_FEE_NUM` / `MAX_FEE_NUM` | 1 bp / 50 bp | Bounds; effective manager cap = 25 bp (`MAX_FEE_NUM / UNBALANCE_FACTOR`). |
+| `PROTOCOL_FEE_BPS` | 1,000 (10%) | Treasury share, in both regimes. |
+| composition bands | `floor = 13`, `ceiling = 53` (`constant`) | Each reserve stays strictly between 13% and 53% of the sum. |
+| `MIN_OPENING_BID` | 10 MRN (10 × 10¹⁸) | Guards against a mandate closing for nothing (zero-price win), not an anti-spam measure. |
+| `HIGH_BID_BPS` | 11,000 | A new bid must reach at least 110% of the standing bid. |
+| `BURN_BPS` / `LP_BPS` | 3,000 / 7,000 | 30% burned, 70% to LP rent, out of which `SETTLE_REWARD_BPS` pays the `settle` caller 0.1% of that share (0.07% of the total). |
+| `MINIMUM_LIQUIDITY` | 1,000 shares | First-depositor inflation protection, sent to `0x…dEaD`. |
 
 ---
 
-## Déploiement Base Sepolia (chainId 84532)
+## Base Sepolia deployment (chainId 84532)
 
-Redéploiement du 2026-08-30. Adresses dans
-`backend/ignition/deployments/chain-84532/deployed_addresses.json` et
+Redeployed on 2026-08-30. Addresses in
+`backend/ignition/deployments/chain-84532/deployed_addresses.json` and
 `frontend/src/constants/addresses.ts`.
 
-| Contrat | Adresse |
+| Contract | Address |
 |---|---|
 | Pool | `0xd281B06b09589C12b70F9a52fcFa1aC71B2E953B` |
 | Auction | `0xa8BaF80093AA00EBB5416E10c908450124F8109f` |
@@ -94,28 +93,28 @@ Redéploiement du 2026-08-30. Adresses dans
 
 ---
 
-## Démarrer
+## Getting started
 
 ### Backend
 
 ```bash
 cd backend
 npm ci
-npx hardhat test                 # suite complète (TypeScript + Solidity)
-npx hardhat test solidity        # Foundry seul (fuzz + invariants)
-npx hardhat test --coverage      # couverture
+npx hardhat test                 # full suite (TypeScript + Solidity)
+npx hardhat test solidity        # Foundry only (fuzz + invariants)
+npx hardhat test --coverage      # coverage
 ```
 
-Déploiement local (nœud Hardhat) ou Base Sepolia via le module orchestrateur
-`merion.ts`, qui impose l'ordre : trois mocks, MRN, faucet, Pool, Auction, puis
+Deploy locally (Hardhat node) or to Base Sepolia through the orchestrator module
+`merion.ts`, which enforces the order: three mocks, MRN, faucet, Pool, Auction, then
 `pool.setAuction(auction)`.
 
 ```bash
 npx hardhat ignition deploy ignition/modules/merion.ts --network baseSepolia
-npx hardhat run scripts/seed-faucet.ts --network baseSepolia   # approvisionne le faucet
+npx hardhat run scripts/seed-faucet.ts --network baseSepolia   # funds the faucet
 ```
 
-Variables attendues (voir `hardhat.config.ts`, résolues par `configVariable`) :
+Expected variables (see `hardhat.config.ts`, resolved by `configVariable`):
 `BASE_SEPOLIA_RPC_URL`, `BASE_SEPOLIA_PRIVATE_KEY`, `ETHERSCAN_API_KEY`.
 
 ### Frontend
@@ -123,58 +122,65 @@ Variables attendues (voir `hardhat.config.ts`, résolues par `configVariable`) :
 ```bash
 cd frontend
 npm ci
-cp .env.example .env.local       # renseigner NEXT_PUBLIC_PROJECT_ID (Reown)
+cp .env.example .env.local       # set NEXT_PUBLIC_PROJECT_ID (Reown)
 npm run dev
 ```
 
-Le front résout ses adresses dynamiquement à partir de la chaîne connectée
-(31337 ou 84532) ; toute autre chaîne retombe sur Base Sepolia en lecture seule.
+The front end resolves its addresses dynamically from the connected chain
+(31337 or 84532); any other chain falls back to Base Sepolia in read-only mode.
 
 ---
 
 ## Tests
 
-Deux couches, deux questions. Détail dans `docs/Tests.md` et `backend/test/README.md`.
+Two layers, two questions. Details in `docs/Tests.md` and `backend/test/README.md`.
 
-- **Solidity (`*.t.sol`, forge-std)** : la spécification. Une fonction isolée
-  respecte-t-elle sa spec sur tout le domaine d'entrées ? Terrain du fuzz et des
+- **Solidity (`*.t.sol`, forge-std)**: the specification. Does an isolated
+  function meet its spec across the whole input domain? The territory of fuzzing and
   invariants.
-- **TypeScript (`*.test.ts`, Hardhat + viem)** : le parcours. Le contrat se
-  comporte-t-il correctement appelé exactement comme par le front, à travers
-  l'ABI, avec de vrais comptes et de vrais transferts ?
+- **TypeScript (`*.test.ts`, Hardhat + viem)**: the user journey. Does the contract
+  behave correctly when called exactly as the front end calls it, through the
+  ABI, with real accounts and real transfers?
 
-| Métrique | Valeur |
+| Metric | Value |
 |---|---|
-| Tests verts | 492 (303 TypeScript, 189 Solidity) |
-| Invariants Foundry | 8 (7 Pool, 1 Auction) |
-| Couverture | Pool 98,73 % lignes / 98,46 % instructions ; Auction 97,78 % / 97,85 % |
-| Scripts d'attaque (`scripts/attack/`) | 15 scripts plus `_harness.ts`, rejouent les failles d'audit F1-F8 contre un déploiement local |
+| Passing tests | 492 (303 TypeScript, 189 Solidity) |
+| Foundry invariants | 8 (7 Pool, 1 Auction) |
+| Coverage | Pool 98.73% lines / 98.46% statements; Auction 97.78% / 97.85% |
+| Attack scripts (`scripts/attack/`) | 15 scripts plus `_harness.ts`, replaying the audit findings F1-F8 against a local deployment |
 
-CI (`.github/workflows/ci.yml`), à chaque push sur `master` et chaque PR :
-`npm ci`, suite complète avec couverture et stats de gaz, contrôle strict de
-non-régression du gaz (PR seulement), `next build` puis `tsc --noEmit` au
+CI (`.github/workflows/ci.yml`), on every push to `master` and every PR:
+`npm ci`, full suite with coverage and gas stats, strict gas
+regression check (PRs only), `next build` then `tsc --noEmit` on the
 frontend.
 
 ---
 
 ## Documentation
 
-`docs/` tient la documentation de référence v1, arrêtée au 2026-08-30.
+`docs/` holds the v1 reference documentation, frozen at 2026-08-30. Every document
+exists in two versions: English under an English name, and the French original under
+its own name suffixed `.fr`. Entry point: `docs/README.md`.
 
-- **`Logique des smart contracts.md`** — architecture des cinq contrats et
-  raisons des choix. Le pourquoi.
-- **`Détermination des constantes.md`** — chaque chiffre livré, son argument, sa
-  source dans le code.
-- **`Principes de l'enchère.md`** — cycle de mandat, `placeBid` / `settle` /
-  `withdrawRefund`, gardes F1/F2/F3.
-- **`Tests.md`** — stratégie deux couches, huit invariants, compteurs.
-- **`Roadmap.md`** — travail post-soutenance, hors MVP. Chaque item porte sa
-  raison de différé : StableSwap Newton, fee asymptotique, produit de l'enchère
-  payé en BTC, hook Uniswap v4, enchère Vickrey commit-reveal, corridor de bandes,
-  gouvernance en trois étapes.
+- **`Smart contract logic.md`**: architecture of the five contracts and
+  the reasons behind the choices. The why.
+- **`Determining the constants.md`**: every shipped number, its argument, its
+  source in the code.
+- **`Auction principles.md`**: mandate cycle, `placeBid` / `settle` /
+  `withdrawRefund`, guards F1/F2/F3.
+- **`Security.md`**: threat model, findings F1 to F8 and their mitigations, rounding
+  directions, trust assumptions, owner powers.
+- **`Tests.md`**: two-layer strategy, eight invariants, counters.
+- **`Roadmap.md`**: work planned after the Alyra certification defense, out of MVP scope. Each item carries its
+  reason for deferral: StableSwap Newton, asymptotic fee, auction proceeds
+  paid in BTC, Uniswap v4 hook, Vickrey commit-reveal auction, band corridor,
+  three-stage governance.
+
+`backend/GAS.md` records the gas work separately: the five optimisation milestones,
+what each one bought, and the baseline that CI enforces.
 
 ---
 
-## Licence
+## License
 
-MIT (`SPDX-License-Identifier: MIT` sur chaque contrat).
+MIT (`SPDX-License-Identifier: MIT` on every contract).

@@ -22,18 +22,18 @@ import "@openzeppelin/contracts/utils/math/Math.sol";
 ///      lazily each epoch rather than written on rollover. `pause` gates
 ///      `addLiquidity` and `swap` only: exits and claims stay open.
 ///
-/// AUDIT F4/F5/F6/F7/F8 — cinq failles corrigees dans ce fichier :
-///   F4 : `addLiquidity` / `removeLiquidity` / `swap` sont desormais
-///        `nonReentrant` (voir `addLiquidity`).
-///   F5 : la rente qui s'ecoulait pendant que le pool n'a plus de LP
-///        vivant etait attribuee a l'adresse morte, donc perdue. Elle
-///        est reportee dans `rentLeftOver` (voir `_updateRent`).
-///   F6 : l'owner pouvait reserver toutes les epochs futures d'un coup
-///        (voir `setManager`).
-///   F7 : le gestionnaire de l'epoch 0 ne pouvait pas appeler `setFee`
-///        (voir le constructeur et `lastSetFeeEpoch`).
-///   F8 : la branche d'amorcage d'`addLiquidity` n'avait pas la garde
-///        d'overflow uint72 de la branche normale.
+/// AUDIT F4/F5/F6/F7/F8: five flaws fixed in this file:
+///   F4: `addLiquidity` / `removeLiquidity` / `swap` are now
+///        `nonReentrant` (see `addLiquidity`).
+///   F5: rent streaming while the pool had no live LP was credited
+///        to the dead address, hence lost. It is now carried over
+///        into `rentLeftOver` (see `_updateRent`).
+///   F6: the owner could reserve all future epochs at once
+///        (see `setManager`).
+///   F7: the epoch 0 manager could not call `setFee`
+///        (see the constructor and `lastSetFeeEpoch`).
+///   F8: the seeding branch of `addLiquidity` lacked the uint72
+///        overflow guard of the normal branch.
 contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
 
   /// @notice First token of the pool's basket (e.g. WBTC).
@@ -359,9 +359,9 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
     mrn = _mrn;
 
     feeNum = uint16(_nominalFeeNum);
-    // F7: sentinelle "aucun tarif de mandat n'a jamais ete pose". Voir
-    // la NatSpec de `lastSetFeeEpoch`. Sans elle, le zero par defaut
-    // egale l'epoch 0 et ferme `setFee` au tout premier gestionnaire.
+    // F7: sentinel "no mandate fee was ever set". See the
+    // `lastSetFeeEpoch` NatSpec. Without it, the default zero
+    // equals epoch 0 and locks `setFee` for the very first manager.
     lastSetFeeEpoch = type(uint32).max;
 
     token0 = _tokens[0];
@@ -460,7 +460,7 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
   ///      zero address, and with `ManagerAlreadySet` on duplicate
   ///      nominations.
   ///
-  ///      F6 — the owner's bootstrap path is bounded to
+  ///      F6, the owner's bootstrap path is bounded to
   ///      `currentEpoch() + 1`. What was possible before: while
   ///      `auction` is still the zero address, the owner could nominate
   ///      a manager for ANY future epoch, as many times as he liked, and
@@ -610,7 +610,7 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
   ///      to the anchor reserve. Pulls the three token amounts via
   ///      `safeTransferFrom` after the mint.
   ///
-  ///      F4 — `nonReentrant`. What was possible before: the shares are
+  ///      F4, `nonReentrant`. What was possible before: the shares are
   ///      minted and the three reserves are written BEFORE the loop of
   ///      three `safeTransferFrom`. A basket token with a payer-side
   ///      hook could re-enter `removeLiquidity` (which carries neither
@@ -621,7 +621,7 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
   ///      WBTC / cbBTC / LBTC / MockWrappedBTC, which have no such hook,
   ///      but that is a property of today's basket, not an invariant of
   ///      the pool: the guard makes it one. The operation ORDER is left
-  ///      exactly as it was, deliberately — it is covered by existing
+  ///      exactly as it was, deliberately, it is covered by existing
   ///      tests, and the guard alone closes the hole.
   /// @param _anchorIndex The reserve to anchor the deposit against.
   /// @param _amount The amount of the anchor token to deposit.
@@ -632,19 +632,19 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
     uint256 supply = totalSupply();
 
     if (supply == 0) {
-      // F8: garde d'overflow uint72, par symetrie avec la branche
-      // normale ci-dessous. Avant, le `uint72(...)` plus bas tronquait
-      // en silence tout `_amount` au-dela de 2^72 - 1. Le plafond de 21M
-      // des jetons du panier le rendait inatteignable, mais c'etait une
-      // dependance implicite au JETON, pas une invariante du POOL : un
-      // panier futur au plafond plus haut rouvrirait la troncature. La
-      // garde en fait une invariante.
+      // F8: uint72 overflow guard, mirroring the normal branch
+      // below. Previously, the `uint72(...)` further down silently
+      // truncated any `_amount` above 2^72 - 1. The 21M cap of the
+      // basket tokens made it unreachable, but that was an implicit
+      // dependency on the TOKEN, not an invariant of the POOL: a
+      // future basket with a higher cap would reopen the truncation.
+      // The guard makes it an invariant.
       //
-      // Elle est posee EN TETE de branche, avant le `3 * _amount` :
-      // place apres, un `_amount` au-dela de 2^254 declencherait le
-      // panic 0x11 de la multiplication avant d'atteindre la garde, et
-      // l'appelant lirait un panic arithmetique la ou la branche normale
-      // lui rend `ReserveOverflow`.
+      // It sits at the HEAD of the branch, before `3 * _amount`:
+      // placed after, an `_amount` above 2^254 would trigger the
+      // multiplication's panic 0x11 before reaching the guard, and
+      // the caller would read an arithmetic panic where the normal
+      // branch returns `ReserveOverflow`.
       require(_amount <= type(uint72).max, ReserveOverflow());
 
       mintedShares = 3 * _amount - MINIMUM_LIQUIDITY;
@@ -691,7 +691,7 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
   /// @param _minOut Per-token minimum the caller accepts, index-aligned
   ///        with `token0`/`token1`/`token2`.
   ///
-  ///      F4 — `nonReentrant`. This is the function the add-liquidity
+  ///      F4, `nonReentrant`. This is the function the add-liquidity
   ///      re-entrancy landed on: it stays open while paused (an exit
   ///      must always be possible), so the pause was not a guard here.
   ///      The shared re-entrancy lock is: it closes the exit only for
@@ -732,7 +732,7 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
   /// @param _indexOut The token index of the output side.
   /// @param _minOut Minimum output the caller accepts.
   ///
-  ///      F4 — `nonReentrant`. Same lock as `addLiquidity` and
+  ///      F4, `nonReentrant`. Same lock as `addLiquidity` and
   ///      `removeLiquidity`: `swap` writes the reserves and the fee
   ///      registries before its two transfers, so a hooked basket token
   ///      could re-enter on a state that is written but not funded.
@@ -812,39 +812,39 @@ contract Pool is ERC20, Ownable, Pausable, ReentrancyGuard {
     IERC20(indexToAddress(_tokenIndex)).safeTransfer(treasury, owed);
   }
 
-  /// @dev Projection en lecture seule de `accPerShare` a l'instant
-  ///      courant. Partagee avec `claimable()`, donc STRICTEMENT
-  ///      alignee sur `_updateRent` : les deux appliquent la meme
-  ///      condition F5 (`totalSupply() <= MINIMUM_LIQUIDITY`), sinon la
-  ///      vue promettrait une rente que le chemin ecrivain ne credite
-  ///      pas.
+  /// @dev Read-only projection of `accPerShare` at the current
+  ///      instant. Shared with `claimable()`, hence STRICTLY
+  ///      aligned with `_updateRent`: both apply the same F5
+  ///      condition (`totalSupply() <= MINIMUM_LIQUIDITY`), else the
+  ///      view would promise rent that the writer path does not
+  ///      credit.
   function _accProjected() internal view returns (uint256) {
     if (rentLastUpdate >= rentEnd) return accPerShare;
     uint256 end = block.timestamp < rentEnd ? block.timestamp : rentEnd;
     uint256 dt = end - rentLastUpdate;
     uint256 supply = totalSupply();
     if (dt == 0 || rentRate == 0 || supply == 0) return accPerShare;
-    // F5 : pas de LP vivant, l'accumulateur ne bouge pas. Voir
-    // `_updateRent`, qui reporte la tranche dans `rentLeftOver`.
+    // F5: no live LP, the accumulator does not move. See
+    // `_updateRent`, which carries the slice into `rentLeftOver`.
     if (supply <= MINIMUM_LIQUIDITY) return accPerShare;
     return accPerShare + dt * rentRate / supply;
   }
 
-  /// @dev Avance l'accumulateur jusqu'a `min(block.timestamp, rentEnd)`.
+  /// @dev Advances the accumulator up to `min(block.timestamp, rentEnd)`.
   ///
-  ///      F5 — quand `totalSupply() <= MINIMUM_LIQUIDITY`, l'unique
-  ///      porteur restant est l'adresse morte (les 1000 parts du
-  ///      bootstrap), qui ne reclamera jamais. Avant, `accPerShare`
-  ///      avancait quand meme de `dt * rentRate / totalSupply` : toute
-  ///      la queue d'un flux traverse par une sortie totale des LP etait
-  ///      attribuee a l'adresse morte, donc brulee. Le garde-fou
-  ///      `rentLeftOver` ne couvrait que le cas ou `notifyRent` arrive
-  ///      sur un pool deja vide, pas celui ou le pool se vide PENDANT le
-  ///      flux. On reporte desormais la tranche dans `rentLeftOver`, ou
-  ///      le prochain `notifyRent` la fondra dans le flux suivant, et on
-  ///      recale `rentLastUpdate` pour ne jamais la compter deux fois.
-  ///      L'echelle est celle de `notifyRent` (`rentRate` est en 1e18
-  ///      par seconde, `rentLeftOver` en MRN), d'ou le `/ 1e18`.
+  ///      F5: when `totalSupply() <= MINIMUM_LIQUIDITY`, the only
+  ///      remaining holder is the dead address (the 1000 bootstrap
+  ///      shares), which will never claim. Previously, `accPerShare`
+  ///      still advanced by `dt * rentRate / totalSupply`: the whole
+  ///      tail of a stream crossed by a full LP exit was credited to
+  ///      the dead address, hence burned. The `rentLeftOver` guard
+  ///      only covered `notifyRent` landing on an already empty pool,
+  ///      not the pool emptying DURING the stream. The slice is now
+  ///      carried into `rentLeftOver`, where the next `notifyRent`
+  ///      folds it into the following stream, and `rentLastUpdate`
+  ///      is realigned so it is never counted twice. The scale is
+  ///      that of `notifyRent` (`rentRate` is in 1e18 per second,
+  ///      `rentLeftOver` in MRN), hence the `/ 1e18`.
   function _updateRent() internal {
     if (rentLastUpdate >= rentEnd) return;
     uint256 end = block.timestamp < rentEnd ? block.timestamp : rentEnd;
