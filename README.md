@@ -59,6 +59,6 @@ The [documentation](docs/README.md) explains the [contracts](<docs/Smart contrac
 
 ## Credits and licence
 
-Built by Wladimir Blaise, sole developer, in collaboration with a DeFi consultant, as the certification project of the Alyra blockchain developer course (RS6515).
+Built by sunnywlad, sole developer, in collaboration with a DeFi consultant, as the certification project of the Alyra blockchain developer course (RS6515).
 
 MIT, as stated in the header of each contract.

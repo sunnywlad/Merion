@@ -59,6 +59,6 @@ La [documentation](docs/README.fr.md) explique les [contrats](<docs/Logique des 
 
 ## Crédits et licence
 
-Construit par Wladimir Blaise, seul développeur, en collaboration avec un consultant en DeFi, comme projet de certification du parcours développeur blockchain d'Alyra (RS6515).
+Construit par sunnywlad, seul développeur, en collaboration avec un consultant en DeFi, comme projet de certification du parcours développeur blockchain d'Alyra (RS6515).
 
 MIT, comme l'indique l'en-tête de chaque contrat.
