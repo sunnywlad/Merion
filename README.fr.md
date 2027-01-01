@@ -14,6 +14,8 @@ Sur la plupart des places d'échange, des robots d'arbitrage prennent une part d
 
 Ce modèle s'appelle un **am-AMM** ([Adams et al., 2024](https://arxiv.org/abs/2403.03367)), et Bunni v2 a inspiré la mise en œuvre. Merion l'applique à trois bitcoins dans un même pool, dont le LBTC, qui porte un rendement.
 
+Pour mesurer la part de l'arbitrage, environ 31 000 échanges on-chain, tirés de onze pools existants de Base et d'Ethereum, ont été analysés en Python.
+
 ## Essayer
 
 **En ligne.** Ouvrir la [démo](https://meriondefi.vercel.app/swap) avec un portefeuille sur Base Sepolia. La page Tools donne des jetons de test.

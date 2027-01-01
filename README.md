@@ -14,6 +14,8 @@ On most exchanges, arbitrage bots take part of the value that trading creates, a
 
 This design is called an **am-AMM** ([Adams et al., 2024](https://arxiv.org/abs/2403.03367)) and Bunni v2 inspired the implementation. Merion applies it to three bitcoin tokens in one pool, including LBTC, which earns yield.
 
+To measure the share of arbitrage, about 31,000 on-chain swaps from eleven existing pools on Base and Ethereum were analysed in Python.
+
 ## Try it
 
 **Online.** Open the [demo](https://meriondefi.vercel.app/swap) with a wallet on Base Sepolia. The Tools page gives out test tokens.
